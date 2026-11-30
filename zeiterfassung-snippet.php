@@ -13,7 +13,7 @@ function kt_ze_t( $n ) {
 }
 
 add_action( 'init', function () {
-	if ( get_option( 'kt_ze_db' ) === '3' ) {
+	if ( get_option( 'kt_ze_db' ) === '4' ) {
 		return;
 	}
 	global $wpdb;
@@ -27,6 +27,7 @@ add_action( 'init', function () {
   vac_days decimal(4,1) NOT NULL DEFAULT 0,
   active tinyint(1) NOT NULL DEFAULT 1,
   is_master tinyint(1) NOT NULL DEFAULT 0,
+  pin_hash varchar(64) NOT NULL DEFAULT '',
   created datetime NOT NULL,
   PRIMARY KEY  (id),
   KEY uid (uid)
@@ -37,6 +38,7 @@ add_action( 'init', function () {
   type varchar(12) NOT NULL,
   ts datetime NOT NULL,
   edited tinyint(1) NOT NULL DEFAULT 0,
+  via_pin tinyint(1) NOT NULL DEFAULT 0,
   PRIMARY KEY  (id),
   KEY staff_ts (staff_id,ts)
 ) $cs;" );
@@ -61,7 +63,7 @@ add_action( 'init', function () {
 			$wpdb->insert( kt_ze_t( 'staff' ), array( 'name' => 'Tobias Stammer', 'uid' => '', 'email' => '', 'vac_days' => 30, 'active' => 1, 'is_master' => 1, 'created' => current_time( 'mysql' ) ) );
 		}
 	}
-	update_option( 'kt_ze_db', '3', false );
+	update_option( 'kt_ze_db', '4', false );
 }, 0 );
 
 /* ---------- Hilfsfunktionen ---------- */
@@ -227,24 +229,35 @@ function kt_ze_api( $in ) {
 	if ( strpos( $a, 'adm_' ) === 0 ) {
 		return kt_ze_api_admin( $a, $in );
 	}
-	if ( $uid === '' ) {
-		return array( 'ok' => false, 'err' => 'uid' );
+	if ( $a === 'pin' ) {
+		return kt_ze_api_pin( $in );
 	}
-	$st = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' WHERE uid=%s AND active=1 LIMIT 1', $uid ) );
-	if ( ! $st ) {
-		$ip  = md5( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
-		$key = 'kt_ze_rl_' . $ip;
-		$cnt = (int) get_transient( $key );
-		if ( $cnt > 40 ) {
-			return array( 'ok' => false, 'err' => 'limit' );
+	$sess = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $in['sess'] ?? '' ) );
+	if ( $uid === '' ) {
+		// Anmeldung ohne Chip: Sitzung, die kt_ze_api_pin() nach richtigem Code ausstellt
+		$ssid = $sess !== '' ? (int) get_transient( 'kt_ze_ses_' . $sess ) : 0;
+		$st   = $ssid ? $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' WHERE id=%d AND active=1', $ssid ) ) : null;
+		if ( ! $st ) {
+			return array( 'ok' => false, 'err' => 'session' );
 		}
-		set_transient( $key, $cnt + 1, 600 );
-		update_option( 'kt_ze_unknown', array( 'uid' => $uid, 'at' => current_time( 'mysql' ) ), false );
-		return array( 'ok' => false, 'unknown' => true );
+		set_transient( 'kt_ze_ses_' . $sess, $ssid, 300 );
+	} else {
+		$st = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' WHERE uid=%s AND active=1 LIMIT 1', $uid ) );
+		if ( ! $st ) {
+			$ip  = md5( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
+			$key = 'kt_ze_rl_' . $ip;
+			$cnt = (int) get_transient( $key );
+			if ( $cnt > 40 ) {
+				return array( 'ok' => false, 'err' => 'limit' );
+			}
+			set_transient( $key, $cnt + 1, 600 );
+			update_option( 'kt_ze_unknown', array( 'uid' => $uid, 'at' => current_time( 'mysql' ) ), false );
+			return array( 'ok' => false, 'unknown' => true );
+		}
 	}
 	$sid = (int) $st->id;
 	list( $state, $last ) = kt_ze_state( $sid );
-	$info = function () use ( $st, $sid, $state, $last ) {
+	$info = function () use ( $st, $sid, $state, $last, $uid ) {
 		$y = (int) current_time( 'Y' );
 		return array(
 			'ok'      => true,
@@ -255,15 +268,16 @@ function kt_ze_api( $in ) {
 			'today'   => kt_ze_today( $sid ),
 			'vac'     => array( 'anspruch' => (float) $st->vac_days, 'genommen' => kt_ze_vac_taken( $sid, $y ), 'jahr' => $y ),
 			'leaves'  => kt_ze_my_leaves( $sid ),
-			'master'  => (bool) $st->is_master,
-			'token'   => $st->is_master ? kt_ze_adm_token( $sid ) : '',
+			// Verwaltung nur nach Chip-Scan, nie nach Code-Anmeldung
+			'master'  => $uid !== '' && $st->is_master,
+			'token'   => ( $uid !== '' && $st->is_master ) ? kt_ze_adm_token( $sid ) : '',
 		);
 	};
 	if ( $a === 'scan' ) {
 		// Erster Scan des Tages = automatisch "Kommen"; erst danach gibt es die Auswahl
 		if ( $state === 'out' && ! (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . kt_ze_t( 'log' ) . ' WHERE staff_id=%d AND ts>=%s', $sid, current_time( 'Y-m-d' ) . ' 00:00:00' ) ) ) {
 			$now = current_time( 'mysql' );
-			$wpdb->insert( kt_ze_t( 'log' ), array( 'staff_id' => $sid, 'type' => 'kommen', 'ts' => $now, 'edited' => 0 ) );
+			$wpdb->insert( kt_ze_t( 'log' ), array( 'staff_id' => $sid, 'type' => 'kommen', 'ts' => $now, 'edited' => 0, 'via_pin' => $uid === '' ? 1 : 0 ) );
 			list( $state, $last ) = kt_ze_state( $sid );
 			return array( 'ok' => true, 'auto' => true, 'done' => 'kommen', 'time' => substr( $now, 11, 5 ), 'name' => $st->name, 'state' => $state );
 		}
@@ -275,7 +289,7 @@ function kt_ze_api( $in ) {
 			return array( 'ok' => false, 'err' => 'state' ) + $info();
 		}
 		$now = current_time( 'mysql' );
-		$wpdb->insert( kt_ze_t( 'log' ), array( 'staff_id' => $sid, 'type' => $t, 'ts' => $now, 'edited' => 0 ) );
+		$wpdb->insert( kt_ze_t( 'log' ), array( 'staff_id' => $sid, 'type' => $t, 'ts' => $now, 'edited' => 0, 'via_pin' => $uid === '' ? 1 : 0 ) );
 		list( $state, $last ) = kt_ze_state( $sid );
 		return array( 'ok' => true, 'done' => $t, 'time' => substr( $now, 11, 5 ), 'name' => $st->name, 'state' => $state, 'today' => kt_ze_today( $sid ) );
 	}
@@ -362,6 +376,39 @@ function kt_ze_my_leaves( $sid ) {
 	return $out;
 }
 
+/* ---------- Anmeldung ohne Chip (Mitarbeiter-Code) ----------
+ * Geht nur auf Tablets, die ein Master freigeschaltet hat (Geraeteschluessel im Browser des Tablets).
+ * Codes werden nur als HMAC gespeichert; 5 Fehlversuche sperren fuer 10 Minuten. */
+function kt_ze_hash( $v ) {
+	return hash_hmac( 'sha256', $v, wp_salt( 'auth' ) );
+}
+
+function kt_ze_api_pin( $in ) {
+	global $wpdb;
+	$dev = preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $in['dev'] ?? '' ) );
+	$dh  = kt_ze_hash( $dev );
+	if ( $dev === '' || ! in_array( $dh, (array) get_option( 'kt_ze_devices', array() ), true ) ) {
+		return array( 'ok' => false, 'err' => 'device' );
+	}
+	$key  = 'kt_ze_pf_' . substr( $dh, 0, 32 );
+	$fail = (int) get_transient( $key );
+	if ( $fail >= 5 ) {
+		return array( 'ok' => false, 'err' => 'locked' );
+	}
+	$pin = (string) ( $in['pin'] ?? '' );
+	$st  = preg_match( '/^\d{4,6}$/', $pin ) ? $wpdb->get_row( $wpdb->prepare( 'SELECT id FROM ' . kt_ze_t( 'staff' ) . ' WHERE pin_hash=%s AND active=1 LIMIT 1', kt_ze_hash( 'pin:' . $pin ) ) ) : null;
+	if ( ! $st ) {
+		// Zaehler wird bei Erfolg bewusst NICHT geloescht (sonst liesse er sich mit eigenem Code zuruecksetzen)
+		set_transient( $key, $fail + 1, 600 );
+		return array( 'ok' => false, 'err' => 'pin' );
+	}
+	$tok = wp_generate_password( 32, false, false );
+	set_transient( 'kt_ze_ses_' . $tok, (int) $st->id, 300 );
+	$r         = kt_ze_api( array( 'a' => 'scan', 'sess' => $tok ) );
+	$r['sess'] = $tok;
+	return $r;
+}
+
 /* Master-Sitzung: nach dem Scan der Master-Karte gibt der Server ein Token (5 Min.), das jede Verwaltungsaktion braucht */
 function kt_ze_adm_token( $sid ) {
 	$tok = wp_generate_password( 24, false );
@@ -395,6 +442,25 @@ function kt_ze_api_admin( $a, $in ) {
 			$out[] = array( 'name' => $r->name, 'state' => $state, 'since' => ( $last && $state !== 'out' ) ? substr( $last->ts, 11, 5 ) : '' );
 		}
 		return array( 'ok' => true, 'staff' => $out );
+	}
+	if ( $a === 'adm_dev' ) {
+		$dev    = wp_generate_password( 40, false, false );
+		$list   = (array) get_option( 'kt_ze_devices', array() );
+		$list[] = kt_ze_hash( $dev );
+		update_option( 'kt_ze_devices', array_slice( $list, -3 ), false );
+		return array( 'ok' => true, 'dev' => $dev );
+	}
+	if ( $a === 'adm_pin' ) {
+		$id  = (int) ( $in['id'] ?? 0 );
+		$pin = (string) ( $in['pin'] ?? '' );
+		if ( ! preg_match( '/^\d{4,6}$/', $pin ) ) {
+			return array( 'ok' => false, 'err' => 'format' );
+		}
+		if ( $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . kt_ze_t( 'staff' ) . ' WHERE pin_hash=%s AND active=1 AND id<>%d LIMIT 1', kt_ze_hash( 'pin:' . $pin ), $id ) ) ) {
+			return array( 'ok' => false, 'err' => 'belegt' );
+		}
+		$wpdb->update( kt_ze_t( 'staff' ), array( 'pin_hash' => kt_ze_hash( 'pin:' . $pin ) ), array( 'id' => $id ) );
+		return array( 'ok' => true );
 	}
 	if ( $a === 'adm_new' || $a === 'adm_repl' ) {
 		if ( strlen( $uid ) < 8 ) {
@@ -690,6 +756,7 @@ input,select{width:100%;padding:14px;border:1px solid #c4c4c4;border-radius:8px;
 <div class="side" aria-hidden="true"><span>Karte hier scannen</span><svg viewBox="0 0 96 96"><path d="M48 12V82M20 54L48 82L76 54" fill="none" stroke="#334155" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
 <div id="h-cancel" hidden><button class="btn sec" id="b-cancel">Abbrechen</button></div>
 <div id="h-btn" hidden><button class="btn" id="b-start">Zum Aktivieren tippen</button></div>
+<div style="margin-top:14px"><button class="btn sec" id="b-pin" style="font-size:20px;padding:12px 22px">Chip vergessen? Mit Code anmelden</button></div>
 </section>
 
 <section class="screen" id="s-act" hidden>
@@ -721,6 +788,13 @@ input,select{width:100%;padding:14px;border:1px solid #c4c4c4;border-radius:8px;
 <p class="sub" id="m-text"></p>
 </section>
 
+<section class="screen" id="s-pin" hidden>
+<h1 id="pin-h">Mit Code anmelden</h1>
+<p class="sub" id="pin-sub" style="margin-bottom:8px"></p>
+<div id="pin-dots" style="font-size:44px;letter-spacing:12px;height:60px;color:#334155"></div>
+<div id="pin-pad" style="display:grid;grid-template-columns:repeat(3,100px);gap:10px;justify-content:center;margin:6px 0 4px"></div>
+<div class="row"><button class="btn sec" id="pin-back">Abbrechen</button></div>
+</section>
 <section class="screen" id="s-cal" hidden>
 <h1 id="cal-h">Urlaubskalender</h1>
 <div class="card ktcal" id="cal-root" style="padding:12px"></div>
@@ -738,6 +812,7 @@ input,select{width:100%;padding:14px;border:1px solid #c4c4c4;border-radius:8px;
 <h1>Verwaltung</h1>
 <p class="sub">Master-Men&uuml;</p>
 <div class="row"><button class="btn" id="adm-new">Neuer Mitarbeiter</button><button class="btn" id="adm-repl">Karte ersetzen</button></div>
+<div class="row"><button class="btn sec" id="adm-code">Mitarbeiter-Code setzen</button><button class="btn sec" id="adm-dev">Code-Anmeldung freischalten</button></div>
 <div class="row"><button class="btn sec" id="adm-pres">Wer ist da?</button><button class="btn sec" id="adm-back">Zur&uuml;ck</button></div>
 </section>
 <section class="screen" id="s-name" hidden>
@@ -760,19 +835,20 @@ var KIND={urlaub:'Urlaub',sonder:'Sonderurlaub',ueberstunden:'Überstundenausgle
 var LBL={kommen:'Kommen',pause_start:'Pause',pause_ende:'Pause beenden',gehen:'Gehen'};
 var CLS={kommen:'grn',pause_start:'org',pause_ende:'grn',gehen:'red'};
 var CH={out:'Nicht eingestempelt',working:'Eingestempelt',pause:'In der Pause'};
-function show(id){['home','act','leave','msg','adm','name','list','ov','cal'].forEach(function(s){$('s-'+s).hidden=(s!==id);});}
+function show(id){['home','act','leave','msg','adm','name','list','ov','cal','pin'].forEach(function(s){$('s-'+s).hidden=(s!==id);});$('b-pin').hidden=(S.mode==='enrol'||S.mode==='replace');}
 function later(ms){clearTimeout(S.timer);S.timer=setTimeout(home,ms);}
-function home(){clearTimeout(S.timer);S.uid='';S.mode='';S.token='';S.pend=null;calInst=null;$('cal-root').innerHTML='';$('h-title').textContent='Willkommen';$('h-sub').textContent='Bitte Karte ans Tablet halten';$('h-cancel').hidden=true;show('home');}
+function home(){clearTimeout(S.timer);S.uid='';S.sess='';S.mode='';S.token='';S.pend=null;calInst=null;$('cal-root').innerHTML='';$('h-title').textContent='Willkommen';$('h-sub').textContent='Bitte Karte ans Tablet halten';$('h-cancel').hidden=true;show('home');}
 function tick(){var n=new Date();$('clk').textContent=n.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
  $('dat').textContent=n.toLocaleDateString('de-DE',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});}
 setInterval(tick,1000);tick();
-function post(o){return fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o),cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json();});}
+function post(o){if(S.sess&&o.a!=='pin'&&String(o.a).indexOf('adm_')!==0)o.sess=S.sess;return fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o),cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json();});}
 function msg(ico,title,text,cls,ms,snd){beep(snd||(cls==='bad'?'err':'ok'));$('m-ico').textContent=ico;$('m-title').textContent=title;$('m-text').textContent=text||'';
  $('s-msg').className='screen msg-'+cls;show('msg');later(ms||4500);}
 function greet(){var h=new Date().getHours();return h<11?'Guten Morgen':(h<18?'Hallo':'Guten Abend');}
 function vacText(v){var rest=v.anspruch-v.genommen;return 'Urlaub '+v.jahr+': '+v.genommen+' von '+v.anspruch+' Tagen genommen, Rest '+rest;}
 function onUid(uid){
  if(S.mode==='enrol'||S.mode==='replace'){enrol(uid);return;}
+ S.sess='';
  var now=Date.now();if(uid===S.uid&&now-S.last<1500)return;S.last=now;
  post({a:'scan',uid:uid}).then(function(d){
   if(!d.ok){msg(d.unknown?'⚠':'⚠',d.unknown?'Karte nicht zugeordnet':'Fehler',d.unknown?'Bitte beim Chef melden.':'Bitte erneut versuchen.','bad',5000);return;}
@@ -925,6 +1001,44 @@ async function startNfc(){
  }catch(e){warn('NFC ist noch nicht aktiv ('+e.name+'). Bitte tippen, dann die Berechtigung erlauben.',true);}
 }
 $('b-start').onclick=startNfc;
+/* Anmeldung ohne Chip + Codes setzen: ein gemeinsames Ziffernfeld */
+var PIN={v:'',cb:null};
+function devKey(){try{return localStorage.getItem('ktze_dev')||'';}catch(e){return '';}}
+function pinDots(){$('pin-dots').textContent=new Array(PIN.v.length+1).join('\u25cf');}
+function askPin(title,sub,cb){PIN.v='';PIN.cb=cb;$('pin-h').textContent=title;$('pin-sub').textContent=sub;pinDots();later(45000);show('pin');}
+['1','2','3','4','5','6','7','8','9','\u232b','0','OK'].forEach(function(k){var b=document.createElement('button');b.className='btn '+(k==='OK'?'grn':'sec');b.style.cssText='min-width:0;width:100%;padding:16px 0;font-size:28px';b.textContent=k;
+ b.onclick=function(){later(45000);
+  if(k==='OK'){if(PIN.v.length<4){$('pin-sub').textContent='Der Code hat 4 bis 6 Ziffern.';return;}var v=PIN.v,f=PIN.cb;PIN.v='';pinDots();f(v);return;}
+  if(k==='\u232b')PIN.v=PIN.v.slice(0,-1);else if(PIN.v.length<6)PIN.v+=k;pinDots();};
+ $('pin-pad').appendChild(b);});
+$('pin-back').onclick=function(){PIN.v='';if(S.token&&S.d)showAdm();else home();};
+function loginPin(pin){
+ post({a:'pin',pin:pin,dev:devKey()}).then(function(r){
+  if(!r.ok){var t={pin:['Code unbekannt','Bitte erneut versuchen.'],locked:['Gesperrt','Zu viele Fehlversuche. Bitte 10 Minuten warten.'],device:['Tablet nicht freigeschaltet','Bitte beim Chef melden.']}[r.err]||['Nicht m\u00f6glich','Bitte erneut versuchen.'];msg('\u26A0',t[0],t[1],'bad',5000);return;}
+  S.uid='';S.sess=r.sess;
+  if(r.auto){msg('\u2713',greet()+', '+r.name,'Kommen gebucht um '+r.time+' Uhr','ok',4000,'kommen');return;}
+  S.d=r;showAct(r);
+ }).catch(function(){msg('\u26A0','Keine Verbindung','Bitte erneut versuchen.','bad',5000);});}
+$('b-pin').onclick=function(){
+ if(!devKey()){msg('\u26A0','Noch nicht freigeschaltet','Einmal Master-Karte scannen: Verwaltung \u2192 Code-Anmeldung freischalten.','bad',7000);return;}
+ S.token='';askPin('Mit Code anmelden','Bitte Mitarbeiter-Code eingeben',loginPin);};
+$('adm-dev').onclick=function(){later(90000);
+ post({a:'adm_dev',token:S.token}).then(function(r){
+  if(!r.ok){msg('\u26A0','Sitzung abgelaufen','Bitte Master-Karte erneut scannen.','bad',5000);return;}
+  try{localStorage.setItem('ktze_dev',r.dev);}catch(e){msg('\u26A0','Speichern nicht m\u00f6glich','Der Browser erlaubt keinen Speicher.','bad',6000);return;}
+  msg('\u2713','Freigeschaltet','Dieses Tablet erlaubt jetzt die Anmeldung mit Code.','ok',5000);
+ }).catch(function(){msg('\u26A0','Keine Verbindung','Bitte erneut versuchen.','bad',5000);});};
+$('adm-code').onclick=function(){liste('F\u00fcr wen ist der Code?',function(x){
+ askPin('Code f\u00fcr '+x.name,'4 bis 6 Ziffern eingeben, dann OK',function(p1){
+  askPin('Code wiederholen','Bitte noch einmal eingeben, dann OK',function(p2){
+   if(p1!==p2){msg('\u26A0','Codes verschieden','Nichts gespeichert.','bad',5000);return;}
+   post({a:'adm_pin',token:S.token,id:x.id,pin:p1}).then(function(r){
+    if(!r.ok){msg('\u26A0',r.err==='belegt'?'Code schon vergeben':'Nicht gespeichert',r.err==='belegt'?'Bitte einen anderen Code w\u00e4hlen.':'Bitte Master-Karte erneut scannen.','bad',6000);return;}
+    msg('\u2713','Code gespeichert',x.name+' kann sich jetzt auch ohne Chip anmelden.','ok',5000);
+   }).catch(function(){msg('\u26A0','Keine Verbindung','Nichts gespeichert.','bad',5000);});
+  });
+ });
+});};
 document.addEventListener('click',function(){var e=document.documentElement;if(!document.fullscreenElement&&e.requestFullscreen)e.requestFullscreen().catch(function(){});});
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')startNfc();});
 startNfc();home();
@@ -972,8 +1086,23 @@ add_action( 'admin_init', function () {
 			'active'   => empty( $_POST['active'] ) ? 0 : 1,
 			'is_master' => empty( $_POST['is_master'] ) ? 0 : 1,
 		);
+		$pin    = preg_replace( '/\s/', '', (string) ( $_POST['pin'] ?? '' ) );
+		$pinerr = '';
+		if ( $pin !== '' ) {
+			if ( ! preg_match( '/^\d{4,6}$/', $pin ) ) {
+				$pinerr = 'pinbad';
+			} elseif ( $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . kt_ze_t( 'staff' ) . ' WHERE pin_hash=%s AND active=1 AND id<>%d LIMIT 1', kt_ze_hash( 'pin:' . $pin ), $id ) ) ) {
+				$pinerr = 'pindupe';
+			} else {
+				$d['pin_hash'] = kt_ze_hash( 'pin:' . $pin );
+			}
+		} elseif ( ! empty( $_POST['pin_del'] ) ) {
+			$d['pin_hash'] = '';
+		}
 		$dupe = $uid ? (int) $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . kt_ze_t( 'staff' ) . ' WHERE uid=%s AND id<>%d AND active=1 LIMIT 1', $uid, $id ) ) : 0;
-		if ( $d['name'] === '' ) {
+		if ( $pinerr ) {
+			$m = $pinerr;
+		} elseif ( $d['name'] === '' ) {
 			$m = 'noname';
 		} elseif ( $dupe && $d['active'] ) {
 			$m = 'dupe';
@@ -1161,7 +1290,7 @@ function kt_ze_admin_page() {
 	$tab   = sanitize_key( $_GET['tab'] ?? 'monat' );
 	$tabs  = array( 'monat' => 'Monat &amp; Buchungen', 'kalender' => 'Kalender', 'mitarbeiter' => 'Mitarbeiter &amp; Karten', 'urlaub' => 'Urlaub' );
 	$staff = $wpdb->get_results( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' ORDER BY active DESC,name' );
-	$msgs  = array( 'ok' => array( 'updated', 'Gespeichert.' ), 'dupe' => array( 'error', 'Diese Karte ist schon einem anderen aktiven Mitarbeiter zugeordnet.' ), 'noname' => array( 'error', 'Bitte einen Namen eingeben.' ), 'bad' => array( 'error', 'Eingabe unvollständig oder ungültig.' ) );
+	$msgs  = array( 'ok' => array( 'updated', 'Gespeichert.' ), 'dupe' => array( 'error', 'Diese Karte ist schon einem anderen aktiven Mitarbeiter zugeordnet.' ), 'noname' => array( 'error', 'Bitte einen Namen eingeben.' ), 'pinbad' => array( 'error', 'Der Code muss aus 4 bis 6 Ziffern bestehen.' ), 'pindupe' => array( 'error', 'Diesen Code hat schon ein anderer Mitarbeiter.' ), 'bad' => array( 'error', 'Eingabe unvollständig oder ungültig.' ) );
 	echo '<div class="wrap"><h1>Zeiterfassung</h1>';
 	if ( isset( $_GET['m'], $msgs[ $_GET['m'] ] ) ) {
 		echo '<div class="notice notice-' . ( $msgs[ $_GET['m'] ][0] === 'updated' ? 'success' : 'error' ) . ' is-dismissible"><p>' . esc_html( $msgs[ $_GET['m'] ][1] ) . '</p></div>';
@@ -1222,7 +1351,7 @@ function kt_ze_tab_month( $staff ) {
 			foreach ( kt_ze_types() as $k => $l ) {
 				echo '<option value="' . esc_attr( $k ) . '"' . selected( $r->type, $k, false ) . '>' . esc_html( $l ) . '</option>';
 			}
-			echo '</select><button class="button">Speichern</button>' . ( $r->edited ? ' <em style="color:#a60">korrigiert</em>' : '' ) . '</form>';
+			echo '</select><button class="button">Speichern</button>' . ( $r->edited ? ' <em style="color:#a60">korrigiert</em>' : '' ) . ( ! empty( $r->via_pin ) ? ' <em style="color:#2271b1">per Code (ohne Chip)</em>' : '' ) . '</form>';
 			echo '<form method="post" style="display:inline" onsubmit="return confirm(\'Buchung löschen?\')">' . kt_ze_hidden( 'log_del', $hidden + array( 'id' => $r->id ) ) . '<button class="button-link-delete">Löschen</button></form></td></tr>';
 		}
 	}
@@ -1240,9 +1369,9 @@ function kt_ze_tab_staff( $staff ) {
 		echo '<div class="notice notice-info"><p>Zuletzt am Tablet gescannte, <b>nicht zugeordnete Karte</b>: <code>' . esc_html( $unk['uid'] ) . '</code> (' . esc_html( mysql2date( 'd.m.Y H:i', $unk['at'] ) ) . ') – unten eintragen.</p></div>';
 	}
 	echo '<p>Karte zuordnen: neue Karte am Tablet scannen (erscheint dann oben als „nicht zugeordnet“), Namen eintragen, Karten-ID einfügen.</p>';
-	echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>Name</th><th>Karten-ID (UID)</th><th>E-Mail (für Urlaubs-Bescheid)</th><th>Urlaubstage/Jahr</th><th>Aktiv</th><th>Master (Menü am Tablet)</th><th></th></tr></thead><tbody>';
+	echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>Name</th><th>Karten-ID (UID)</th><th>E-Mail (für Urlaubs-Bescheid)</th><th>Urlaubstage/Jahr</th><th>Aktiv</th><th>Master (Menü am Tablet)</th><th>Code ohne Chip</th><th></th></tr></thead><tbody>';
 	$rows = $staff;
-	$rows[] = (object) array( 'id' => 0, 'name' => '', 'uid' => $unk['uid'] ?? '', 'email' => '', 'vac_days' => 30, 'active' => 1, 'is_master' => 0 );
+	$rows[] = (object) array( 'id' => 0, 'name' => '', 'uid' => $unk['uid'] ?? '', 'email' => '', 'vac_days' => 30, 'active' => 1, 'is_master' => 0, 'pin_hash' => '' );
 	foreach ( $rows as $s ) {
 		echo '<tr><form method="post">' . kt_ze_hidden( 'staff_save', array( 'tab' => 'mitarbeiter', 'id' => $s->id ) );
 		echo '<td><input type="text" name="name" value="' . esc_attr( $s->name ) . '" placeholder="' . ( $s->id ? '' : 'Neuer Mitarbeiter' ) . '"></td>';
@@ -1251,6 +1380,7 @@ function kt_ze_tab_staff( $staff ) {
 		echo '<td><input type="number" step="0.5" min="0" name="vac_days" value="' . esc_attr( $s->vac_days ) . '" style="width:80px"></td>';
 		echo '<td><input type="checkbox" name="active" value="1"' . checked( $s->active, 1, false ) . '></td>';
 		echo '<td><input type="checkbox" name="is_master" value="1"' . checked( $s->is_master, 1, false ) . '></td>';
+		echo '<td><input type="password" name="pin" inputmode="numeric" maxlength="6" autocomplete="new-password" style="width:130px" placeholder="' . ( $s->pin_hash ? 'gesetzt – neu: …' : '4–6 Ziffern' ) . '">' . ( $s->pin_hash ? ' <label><input type="checkbox" name="pin_del" value="1">löschen</label>' : '' ) . '</td>';
 		echo '<td><button class="button' . ( $s->id ? '' : ' button-primary' ) . '">' . ( $s->id ? 'Speichern' : 'Anlegen' ) . '</button></td></form></tr>';
 	}
 	echo '</tbody></table>';
