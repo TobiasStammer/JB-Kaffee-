@@ -2962,25 +2962,26 @@ def primanota_erkennen():
 
 
 def kassenbuch_benennen():
-    """Einheitliche Dateinamen 'Kassenbuch_JJJJ-MM-TT_Seite1.pdf'. Schon benannte Seiten behalten ihre Reihenfolge,
+    """Einheitliche Dateinamen 'Kassenbuch_JJJJ-MM-TT_Seite1.pdf' (ebenso 'Primanota_...'). Schon benannte Seiten behalten ihre Reihenfolge,
     neue folgen nach ihrem Originalnamen (1.pdf, 2.pdf, ...)."""
     tage = {}
-    for r in db().execute("SELECT id, datum, notiz, datei FROM rechnungen WHERE belegart='Kassenbuch' AND datei IS NOT NULL"):
-        tage.setdefault(r["datum"], []).append(r)
+    for r in db().execute("SELECT id, belegart, datum, notiz, datei FROM rechnungen "
+                          "WHERE belegart IN ('Kassenbuch','Primanota') AND datei IS NOT NULL"):
+        tage.setdefault((r["belegart"], r["datum"]), []).append(r)
 
     def reihe(r):
         name = (r["notiz"] or "").split(" | ")[0]
-        m = re.match(r"Kassenbuch_\d{4}-\d{2}-\d{2}_Seite(\d+)", name)
+        m = re.match(r"(?:Kassenbuch|Primanota)_\d{4}-\d{2}-\d{2}_Seite(\d+)", name)
         if m:
             return (0, [int(m.group(1))], r["id"])
         return (1, [int(x) for x in re.findall(r"\d+", Path(name).stem)], r["id"])
 
-    for datum, docs in tage.items():
+    for (art, datum), docs in tage.items():
         if not datum:
             continue
         for n, r in enumerate(sorted(docs, key=reihe), 1):
             _, trenner, rest = (r["notiz"] or "").partition(" | ")
-            neu = f"Kassenbuch_{datum}_Seite{n}{Path(r['datei']).suffix.lower()}" + trenner + rest
+            neu = f"{art}_{datum}_Seite{n}{Path(r['datei']).suffix.lower()}" + trenner + rest
             if neu != r["notiz"]:
                 db().execute("UPDATE rechnungen SET notiz=? WHERE id=?", (neu, r["id"]))
     db().commit()
