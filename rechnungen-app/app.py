@@ -106,7 +106,8 @@ Wertgarantie
 BüroShop = Bürobedarf
 büroshop24 GmbH = Bürobedarf
 Uwe Rolf = Wareneinkauf
-WIRmachenDRUCK | WIR machen DRUCK | wir-machen-druck = Bürobedarf"""
+WIRmachenDRUCK | WIR machen DRUCK | wir-machen-druck = Bürobedarf
+Nivona Apparate = Wareneinkauf"""
 STANDARD_REGELN = """Bestellübersicht = bestellübersicht, bestelluebersicht
 Primanota = primanota
 WERTGARANTIE Schadenabrechnung = schadenabrechnung, schadenregulierung
@@ -539,7 +540,7 @@ def lieferscheine_seite():
     hersteller = request.args.get("hersteller", "")
     alle = [dict(r) for r in db().execute("SELECT id, datum, lieferant, rechnungsnr, zu_rechnung FROM rechnungen WHERE belegart='Lieferschein' "
                                           "ORDER BY datum DESC, id DESC")]
-    hersteller_liste = sorted({l["lieferant"] for l in alle if l["lieferant"]})
+    hersteller_liste = sorted({l["lieferant"] for l in alle if l["lieferant"]}, key=_norm)
     liste = [l for l in alle if (not hersteller or l["lieferant"] == hersteller)
              and (not q or q in f"{l['lieferant']} {l['rechnungsnr']}".lower())]
     unbekannt = [l for l in alle if l["lieferant"] == "Hersteller unbekannt"]
@@ -1337,7 +1338,7 @@ def _lief_zeilen(cfg):
 
 
 def lieferanten_liste(cfg):
-    return [l["name"] for l in _lief_zeilen(cfg)]
+    return sorted({l["name"] for l in _lief_zeilen(cfg)}, key=_norm)  # Anzeige immer alphabetisch (Suchreihenfolge bleibt)
 
 
 def lieferanten_suchliste(cfg):
@@ -2678,6 +2679,11 @@ def skonto_prozent(text):
 def skonto_frist(text):
     """'Zahlung: bis zum 25.11.2026 364,87 EUR ( 3,00% Skonto aus 376,15 EUR = 11,28 EUR)' -> (ISO-Datum, Zahlbetrag) oder ('', 0)."""
     m = re.search(r"bis\s+(?:zum\s+)?(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d[\d.]*,\d{2})\s*EUR\s*\(\s*[\d,.]+\s*%\s*Skonto", text, re.I)
+    if m:
+        d = _iso_datum(m.group(1), m.group(2), m.group(3))
+        if d:
+            return d, _betrag_de(m.group(4)) or 0
+    m = re.search(r"\(\s*bis\s+(\d{1,2})\.(\d{1,2})\.(\d{4})\s*\)\s*[\d,.]+\s*%\s*Skonto\s+(\d[\d.]*,\d{2})", text, re.I)  # Nivona: '(bis 11.12.2026) 3,00% Skonto 1.266,82EUR'
     if m:
         d = _iso_datum(m.group(1), m.group(2), m.group(3))
         if d:
