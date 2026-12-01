@@ -157,7 +157,7 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT, dokument_id INTEGER, datum TEXT, beleg TEXT, name TEXT,
         betrag REAL, zeit TEXT, rechnungsnr TEXT, UNIQUE(datum, beleg, rechnungsnr));
     CREATE TABLE IF NOT EXISTS kasse_geprueft(dokument_id INTEGER PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS kassentage(dokument_id INTEGER PRIMARY KEY, datum TEXT, credit REAL, bar REAL, scheck REAL);
+    CREATE TABLE IF NOT EXISTS kassentage(dokument_id INTEGER, datum TEXT, credit REAL, bar REAL, scheck REAL, PRIMARY KEY(dokument_id, datum));
     CREATE TABLE IF NOT EXISTS kassensturz(id INTEGER PRIMARY KEY AUTOINCREMENT, zeit TEXT, zaehlung TEXT, summe REAL, soll REAL, soll_stand TEXT, notiz TEXT);
     CREATE TABLE IF NOT EXISTS bank_ignoriert(bank_id INTEGER PRIMARY KEY, grund TEXT);
     CREATE TABLE IF NOT EXISTS bank_zuordnung(bank_id INTEGER PRIMARY KEY, rechnungsnr TEXT);
@@ -193,7 +193,14 @@ def init_db():
             c.execute(f"ALTER TABLE rechnungen ADD COLUMN {spalte}")
         except sqlite3.OperationalError:
             pass
-    for spalte in ("bestand REAL", "bestand_gel INTEGER"):  # Kassenbestand laut Kassenbuch-PDF
+    alt = c.execute("SELECT sql FROM sqlite_master WHERE name='kassentage'").fetchone()[0]
+    if "PRIMARY KEY(dokument_id, datum)" not in alt:  # ein PDF kann mehrere Kassentage enthalten (Sa + Mo): neu einlesen
+        c.execute("DROP TABLE kassentage")
+        c.execute("CREATE TABLE kassentage(dokument_id INTEGER, datum TEXT, credit REAL, bar REAL, scheck REAL, "
+                  "PRIMARY KEY(dokument_id, datum))")
+        c.execute("DELETE FROM kasse_geprueft")
+        c.execute("DELETE FROM kassenzeilen")
+    for spalte in ("bestand REAL",):  # Kassenbestand laut Kassenbuch-PDF
         try:
             c.execute(f"ALTER TABLE kassentage ADD COLUMN {spalte}")
         except sqlite3.OperationalError:
@@ -700,20 +707,6 @@ document.querySelectorAll('#stz input[data-c]').forEach(i=>i.addEventListener('i
 {% endif %}"""
 
 
-def kassenbestaende_lesen():
-    """Liest 'Kassenbestand:' aus den Kassenbuch-PDFs (einmal je Dokument)."""
-    for r in db().execute("SELECT t.dokument_id, r.datei FROM kassentage t JOIN rechnungen r ON r.id=t.dokument_id "
-                          "WHERE t.bestand_gel IS NULL").fetchall():
-        pfad = BELEGE / r["datei"] if r["datei"] else None
-        wert = None
-        if pfad and pfad.exists() and pfad.suffix.lower() == ".pdf":
-            m = re.search(r"Kassenbestand:\s*(-?[\d.]+) ?€", pdf_text(pfad, max_seiten=None))
-            if m:
-                wert = kasse_zahl(m.group(1))
-        db().execute("UPDATE kassentage SET bestand=?, bestand_gel=1 WHERE dokument_id=?", (wert, r["dokument_id"]))
-    db().commit()
-
-
 def kasse_tagesliste():
     """Je Kassentag: Bar, Karte (EC/Credit), Scheck und Kassenbestand (neuester zuerst)."""
     tage = {}
@@ -721,12 +714,13 @@ def kasse_tagesliste():
         t = tage.setdefault(r["datum"], dict(datum=r["datum"], bar=0.0, karte=0.0, scheck=0.0, bestand=None))
         k = "karte" if r["za"] == "Karte" else "scheck" if r["za"] == "Scheck" else "bar"
         t[k] += r["s"] or 0
-    for r in db().execute("SELECT datum, SUM(bar) b, SUM(credit) c, SUM(scheck) sc, MAX(bestand) be FROM kassentage GROUP BY datum"):
+    for r in db().execute("SELECT datum, bar, credit, scheck, bestand FROM kassentage ORDER BY dokument_id"):
         t = tage.setdefault(r["datum"], dict(datum=r["datum"], bar=0.0, karte=0.0, scheck=0.0, bestand=None))
-        t["bar"] += r["b"] or 0
-        t["karte"] += r["c"] or 0
-        t["scheck"] += r["sc"] or 0
-        t["bestand"] = r["be"]
+        t["bar"] += r["bar"] or 0
+        t["karte"] += r["credit"] or 0
+        t["scheck"] += r["scheck"] or 0
+        if r["bestand"] is not None:  # bei mehreren Ausdrucken zaehlt der zuletzt eingelesene
+            t["bestand"] = r["bestand"]
     out = sorted(tage.values(), key=lambda t: t["datum"], reverse=True)
     for t in out:
         t["gesamt"] = t["bar"] + t["karte"] + t["scheck"]
@@ -756,6 +750,7 @@ def geld_bild(name):
 
 @app.route("/kasse/sturz", methods=["POST"])
 def kassensturz_speichern():
+    zahlungen_synchronisieren()  # aktuellsten Kassenbestand einlesen
     zaehlung = {}
     for cent, _, _, _ in STURZ_WERTE:
         try:
@@ -765,7 +760,6 @@ def kassensturz_speichern():
         if n:
             zaehlung[str(cent)] = n
     summe = sum(int(k) * v for k, v in zaehlung.items()) / 100
-    kassenbestaende_lesen()
     liste = kasse_tagesliste()
     ak = next((t for t in liste if t["bestand"] is not None), None)
     db().execute("INSERT INTO kassensturz(zeit,zaehlung,summe,soll,soll_stand,notiz) VALUES(?,?,?,?,?,?)",
@@ -779,20 +773,17 @@ def kassensturz_speichern():
 @app.route("/kasse")
 def kasse_seite():
     zahlungen_synchronisieren()
-    kassenbestaende_lesen()
-    tage = [r[0] for r in db().execute("SELECT DISTINCT datum FROM rechnungen WHERE belegart='Kassenbuch' AND datei IS NOT NULL ORDER BY datum DESC")]
+    tage = [r[0] for r in db().execute("SELECT DISTINCT datum FROM kassentage ORDER BY datum DESC")]
     tag = request.args.get("tag") if request.args.get("tag") in tage else (tage[0] if tage else "")
     dokumente, zeilen, tagesjournal = [], [], None
     if tag:
         dokumente = [dict(r) for r in db().execute(
-            "SELECT id, notiz FROM rechnungen WHERE belegart='Kassenbuch' AND datum=? AND datei IS NOT NULL ORDER BY notiz, id", (tag,))]
-        ids = [d["id"] for d in dokumente]
-        marks = ",".join("?" * len(ids))
+            "SELECT id, notiz FROM rechnungen WHERE id IN (SELECT dokument_id FROM kassentage WHERE datum=?) ORDER BY notiz, id", (tag,))]
         status = {r[0]: r[1] for r in db().execute("SELECT rechnungsnr, zahlung FROM rechnungen WHERE rechnungsnr<>'' AND belegart IN (?,?)", AUSGANG_RECHNUNGEN[:2])}
         zeilen = [dict(r, status=status.get(r["rechnungsnr"])) for r in db().execute(
-            f"SELECT * FROM kassenzeilen WHERE dokument_id IN ({marks}) ORDER BY datum, zeit, beleg", ids)]
-        tj = db().execute(f"SELECT credit, bar, scheck FROM kassentage WHERE dokument_id IN ({marks}) LIMIT 1", ids).fetchone()
-        tagesjournal = dict(tj) if tj else None
+            "SELECT * FROM kassenzeilen WHERE datum=? ORDER BY zeit, beleg", (tag,))]
+        tj = db().execute("SELECT SUM(credit) credit, SUM(bar) bar, SUM(scheck) scheck FROM kassentage WHERE datum=?", (tag,)).fetchone()
+        tagesjournal = dict(tj)
     summen = []
     for art in ZAHLARTEN:
         sel = [z for z in zeilen if (z["zahlart"] or "Bar") == art]
@@ -2524,6 +2515,18 @@ def _dm(iso):
     return f"{iso[8:10]}.{iso[5:7]}." if iso and len(iso) >= 10 else ""
 
 
+def kassen_abschnitte(text):
+    """Teilt einen Kassenausdruck nach Kassentagen: Samstag und Montag stehen oft zusammen in einem PDF."""
+    tage, datum = {}, None
+    for teil in re.split(r"(?m)^(?=KASSEN(?:BUCH|JOURNAL) Kasse)", text):
+        m = re.search(r"Datum:\s*(\d{2})\.(\d{2})\.(\d{4})", teil)
+        if m:
+            datum = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+        if datum:
+            tage[datum] = tage.get(datum, "") + teil
+    return sorted(tage.items())
+
+
 def kassenbuch_zeilen(text):
     """Zahlungszeilen eines Kassenbuch-Ausdrucks: 'Zlg.-Rg.: Name  Betrag  Uhrzeit' + 'Rg.-Nr.: 2630957'."""
     m = re.search(r"Datum:\s*(\d{2})\.(\d{2})\.(\d{4})", text)
@@ -3002,15 +3005,15 @@ def zahlungen_synchronisieren():
         pfad = BELEGE / r["datei"]
         if pfad.exists() and pfad.suffix.lower() == ".pdf":
             arten = kassenbuch_zahlarten(pfad)
-            text = pdf_text(pfad, max_seiten=None)
-            tag = kassenjournal_summen(text)
-            if tag:
-                db().execute("INSERT OR REPLACE INTO kassentage(dokument_id,datum,credit,bar,scheck) VALUES(?,?,?,?,?)",
-                             (r["id"], tag["datum"], tag["credit"], tag["bar"], tag["scheck"]))
-            for z in kassenbuch_zeilen(text):
-                db().execute("INSERT OR IGNORE INTO kassenzeilen(dokument_id,datum,beleg,name,betrag,zeit,rechnungsnr,zahlart) "
-                             "VALUES(?,?,?,?,?,?,?,?)", (r["id"], z["datum"], z["beleg"], z["name"], z["betrag"],
-                                                         z["zeit"], z["rechnungsnr"], arten.get(z["beleg"], "Kasse")))
+            for datum, teil in kassen_abschnitte(pdf_text(pfad, max_seiten=None)):
+                tag = kassenjournal_summen(teil)
+                m = re.search(r"Kassenbestand:\s*(-?[\d.]+) ?(?:€|)", teil)
+                db().execute("INSERT OR REPLACE INTO kassentage(dokument_id,datum,credit,bar,scheck,bestand) VALUES(?,?,?,?,?,?)",
+                             (r["id"], datum, tag["credit"], tag["bar"], tag["scheck"], kasse_zahl(m.group(1)) if m else None))
+                for z in kassenbuch_zeilen(teil):
+                    db().execute("INSERT OR IGNORE INTO kassenzeilen(dokument_id,datum,beleg,name,betrag,zeit,rechnungsnr,zahlart) "
+                                 "VALUES(?,?,?,?,?,?,?,?)", (r["id"], z["datum"], z["beleg"], z["name"], z["betrag"],
+                                                             z["zeit"], z["rechnungsnr"], arten.get(z["beleg"], "Kasse")))
             db().execute("INSERT OR IGNORE INTO kasse_geprueft(dokument_id) VALUES(?)", (r["id"],))
     for r in db().execute("SELECT id, datei, datum FROM rechnungen WHERE belegart=? AND (skonto_v2 IS NULL OR lastschrift IS NULL)", (EINGANG,)).fetchall():
         pfad = BELEGE / r["datei"] if r["datei"] else None  # Skonto-Prozent, Frist und Zahlbetrag aus der Rechnung
