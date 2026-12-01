@@ -2961,12 +2961,38 @@ def primanota_erkennen():
     db().commit()
 
 
+def kassenbuch_benennen():
+    """Einheitliche Dateinamen 'Kassenbuch_JJJJ-MM-TT_Seite1.pdf'. Schon benannte Seiten behalten ihre Reihenfolge,
+    neue folgen nach ihrem Originalnamen (1.pdf, 2.pdf, ...)."""
+    tage = {}
+    for r in db().execute("SELECT id, datum, notiz, datei FROM rechnungen WHERE belegart='Kassenbuch' AND datei IS NOT NULL"):
+        tage.setdefault(r["datum"], []).append(r)
+
+    def reihe(r):
+        name = (r["notiz"] or "").split(" | ")[0]
+        m = re.match(r"Kassenbuch_\d{4}-\d{2}-\d{2}_Seite(\d+)", name)
+        if m:
+            return (0, [int(m.group(1))], r["id"])
+        return (1, [int(x) for x in re.findall(r"\d+", Path(name).stem)], r["id"])
+
+    for datum, docs in tage.items():
+        if not datum:
+            continue
+        for n, r in enumerate(sorted(docs, key=reihe), 1):
+            _, trenner, rest = (r["notiz"] or "").partition(" | ")
+            neu = f"Kassenbuch_{datum}_Seite{n}{Path(r['datei']).suffix.lower()}" + trenner + rest
+            if neu != r["notiz"]:
+                db().execute("UPDATE rechnungen SET notiz=? WHERE id=?", (neu, r["id"]))
+    db().commit()
+
+
 def zahlungen_synchronisieren():
     """Liest neue Kassenbuecher, ordnet Bankbuchungen zu und setzt daraus den Zahlstatus der Rechnungen.
     'bezahlt' entsteht ausschliesslich aus Kassenbuch und Kontoauszug."""
     primanota_erkennen()
     bestelluebersicht_erkennen()
     bestellung_zuordnen()
+    kassenbuch_benennen()
     geprueft = {r[0] for r in db().execute("SELECT dokument_id FROM kasse_geprueft")}
     mit_tag = {r[0] for r in db().execute("SELECT dokument_id FROM kassentage")}
     for r in db().execute("SELECT id, datei FROM rechnungen WHERE belegart='Kassenbuch' AND datei IS NOT NULL").fetchall():
@@ -3514,6 +3540,7 @@ def paket():
     if ziel.exists():
         shutil.rmtree(ziel)  # eigener Ausgabeordner: alte Staende (Sammel-PDFs etc.) wegraeumen
     ziel.mkdir(parents=True)
+    kassenbuch_benennen()
     fertig = []
     jetzt = datetime.now().isoformat(timespec="seconds")
     for ordnername, arten in PAKET_ORDNER:
