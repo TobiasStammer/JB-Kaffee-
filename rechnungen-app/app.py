@@ -2221,7 +2221,7 @@ def ist_storno(text):
 
 
 def finde_endsumme(text):
-    m = re.search(r"Endsumme:?\s*(-?\d[\d.]*)(?!\d)", text)  # Eurozeichen fehlt oder kommt als \x80
+    m = re.search(r"Endsumme(?:\s*\([^)\n]*\))?:?\s*(-?\d[\d.]*)(?!\d)", text)  # Eurozeichen fehlt oder kommt als \x80
     if m:
         return kasse_zahl(m.group(1))
     b, _ = finde_betrag(text)
