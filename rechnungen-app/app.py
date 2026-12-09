@@ -56,8 +56,9 @@ KATEGORIEN = {
 BELEGARTEN = ["Rechnungsausgang Service", "Rechnungsausgang Verkauf", "Rechnungsausgang eBay",
               "Rechnungseingang Lieferanten", "Lieferschein", "Bestellübersicht", "WERTGARANTIE Schadenabrechnung", "WERTGARANTIE Gutschrift",
               "Kassenbuch", "Monatsjournal Kasse", "Primanota",
-              "Rechnungsausgangliste"]
+              "Rechnungsausgangliste", "Lastschriftavis"]
 EINGANG = "Rechnungseingang Lieferanten"
+LAVIS = "Lastschriftavis"   # JURA kuendigt den Lastschrifteinzug an (Rechnungen + Skonto): gehoert zu den Rechnungseingaengen ins Monatspaket
 BESTELLUEBERSICHT = "Bestellübersicht"   # Shop-Bestellung zur Ausgangsrechnung (Zahlart, Gebuehr, Auszahlung); Abgleich ueber Name + Brutto
 UNKLAR = "Nicht zugeordnet"
 ZAHLARTEN = ("Bank", "Bar", "Karte", "Scheck")
@@ -110,6 +111,7 @@ WIRmachenDRUCK | WIR machen DRUCK | wir-machen-druck = Bürobedarf
 Nivona Apparate = Wareneinkauf"""
 STANDARD_REGELN = """Bestellübersicht = bestellübersicht, bestelluebersicht
 Primanota = primanota
+Lastschriftavis = lastschriftavis
 WERTGARANTIE Schadenabrechnung = schadenabrechnung, schadenregulierung
 WERTGARANTIE Gutschrift = beratungshonorar, gutschrift wertgarantie, vermittlungsprovision, provisionsabrechnung
 Rechnungsausgangliste = rechnungsausgangsliste, rechnungsausgangliste, ausgangsliste
@@ -389,7 +391,7 @@ INDEX = """
 <table><tr><th></th><th>Datum</th><th>Belegart</th><th>Lieferant</th><th>Rechnungsnr.</th><th>Kategorie</th>
 <th class=r>Brutto</th><th>Zahlung</th><th>Bezahlt am</th><th>Zahlart</th><th>Beleg</th><th></th></tr>
 {% for r in rows %}<tr>
- <td><input type=checkbox name=ids value="{{r.id}}" style="width:auto" {{'checked' if r.status!='an DATEV gesendet' and r.belegart not in ('Lieferschein','Bestellübersicht')}}></td>
+ <td><input type=checkbox name=ids value="{{r.id}}" style="width:auto" {{'checked' if r.status!='an DATEV gesendet' and r.belegart not in ('Kassenbuch','Monatsjournal Kasse','Primanota','Rechnungsausgangliste','Lieferschein','Bestellübersicht')}}></td>
  <td>{{r.datum}}</td><td><small>{{r.belegart}}</small></td><td>{{r.lieferant}}</td><td>{{r.rechnungsnr}}{% if r.belegart in ('Lieferschein','Bestellübersicht') %}{% if r.zu_rechnung and r.zu_rechnung!="-" %}<br><small>&rarr; Rechnung {{r.zu_rechnung}}</small>{% elif r.belegart=='Bestellübersicht' %}<br><small style="color:#b45309">keiner Rechnung zugeordnet</small>{% endif %}{% endif %}</td><td>{% if r.belegart not in ('Lieferschein','Bestellübersicht') %}{{r.kategorie}} <small>({{r.konto}})</small>{% endif %}</td>
  <td class=r>{{'%.2f'|format(r.brutto)|replace('.',',')}}</td>
  {% if r.belegart in RECHNUNGSARTEN %}<td class="z-{{r.zahlung or 'offen'}}">{{r.zahlung or 'offen'}}{% if r.zahlung!='bezahlt' and r.skonto and r.skonto_bis and r.skonto_bis>=heute and not r.lastschrift and r.lieferant not in lastschrift_lief %}<br><small style="color:#b45309">Skonto {{'%g'|format(r.skonto)|replace('.',',')}} % bis {{r.skonto_bis[8:]}}.{{r.skonto_bis[5:7]}}.</small>{% endif %}</td>
@@ -1948,7 +1950,7 @@ def eingang_einlesen():
             if b:
                 brutto, satz, hinweis = abs(b), sz, " | Betrag automatisch gelesen - bitte pruefen"
         anzeige = lief or art
-        nr_beleg = "" if art == "Primanota" else finde_nummer(text)
+        nr_beleg = "" if art in ("Primanota", LAVIS) else finde_nummer(text)
         if art == BESTELLUEBERSICHT:
             bs = lese_bestelluebersicht(text)
             if bs:
@@ -3414,13 +3416,13 @@ MONAT = """
 kannst du hier aus den PDFs neu lesen lassen.</small> <button class=sek>Rechnungsdaten prüfen</button></form>
 <form method=post action="{{url_for('paket')}}" class=card>
 <h2>Monatspaket für Unternehmen online</h2><input type=hidden name=m value="{{m}}">
-<p>Legt für {{m}} <b>vier Ordner</b> an, passend zu den Belegtypen in DATEV „Upload online“. Darin liegen die
+<p>Legt für {{m}} <b>drei Ordner</b> an, passend zu den Belegtypen in DATEV „Upload online“. Darin liegen die
 <b>einzelnen PDFs</b> mit dem Dateinamen wie hochgeladen (E-Rechnungen mit XML-Anhang unverändert):</p>
-<ul style="margin:0 0 10px 18px"><li><code>1_Rechnungseingang</code> &ndash; Rechnungseingänge</li>
+<ul style="margin:0 0 10px 18px"><li><code>1_Rechnungseingang</code> &ndash; Rechnungseingänge, JURA-Lastschriftavis</li>
 <li><code>2_Rechnungsausgang</code> &ndash; Service, Verkauf, eBay, WERTGARANTIE-Gutschrift</li>
-<li><code>3_Kasse</code> &ndash; Kassenbücher, Monatsjournal, Primanota</li>
-<li><code>4_Sonstige</code> &ndash; WERTGARANTIE-Schadenabrechnung, Rechnungsausgangsliste</li></ul>
-<p>Jeden Ordner lädst du einmal in den passenden Belegtyp hoch.</p>
+<li><code>3_Sonstige</code> &ndash; WERTGARANTIE-Schadenabrechnung</li></ul>
+<p>Jeden Ordner lädst du einmal in den passenden Belegtyp hoch. Kassenbericht mit Primanota und Rechnungsausgangsliste
+müssen laut Steuerbüro <b>nicht mehr</b> hochgeladen werden; die App liest sie weiter für den Abgleich ein.</p>
 <button>Monatspaket erstellen &amp; Ordner öffnen</button></form>
 <form class=card style="background:none;padding:0"><small>Pro Datei entsteht ein Beleg mit Datum = Monatsende. Rechnungseingänge mit Beträgen besser über „+ Neue Rechnung“ erfassen.</small>
 </form>"""
@@ -3528,11 +3530,12 @@ def daten_pruefen():
 
 
 PAKET_ORDNER = (  # DATEV Unternehmen online / Upload online: vier Belegtypen = vier Ordner, je Ordner einmal hochladen
-    ("1_Rechnungseingang", (EINGANG,)),
+    ("1_Rechnungseingang", (EINGANG, LAVIS)),
     ("2_Rechnungsausgang", ("Rechnungsausgang Service", "Rechnungsausgang Verkauf", "Rechnungsausgang eBay", WG_GUTSCHRIFT)),
-    ("3_Kasse", ("Kassenbuch", "Monatsjournal Kasse", "Primanota")),
-    ("4_Sonstige", (WG_AVIS, "Rechnungsausgangliste")),
+    ("3_Sonstige", (WG_AVIS,)),
 )
+# Kassenbericht mit Primanota und Rechnungsausgangsliste muessen laut Steuerbuero nicht mehr hochgeladen werden: sie bleiben in der
+# App (Zahlungsabgleich, Fehlende-Rechnungen-Pruefung), kommen aber nicht mehr ins Monatspaket.
 
 
 @app.route("/monat/paket", methods=["POST"])
@@ -3564,6 +3567,8 @@ def paket():
                 name = f"{m}_{art_slug}_{nr}"
             elif nr and ordnername == "1_Rechnungseingang":  # Eingang: Monat_Belegart_Lieferant_Rechnungsnummer
                 name = f"{m}_Rechnungseingang_" + re.sub(r"\s+", "_", (r["lieferant"] or "").strip())[:40] + "_" + nr
+            if r["belegart"] == LAVIS:
+                name = f'{r["datum"]}_Lastschriftavis_Jura'
             if not name:
                 name = f'{r["datum"]}_{r["lieferant"]}_{r["rechnungsnr"] or r["id"]}'
             if not Path(name).suffix.lower() == ext.lower():
