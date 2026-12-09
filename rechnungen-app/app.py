@@ -1940,6 +1940,8 @@ def eingang_einlesen():
             b = finde_endsumme(text)
             if b is not None:
                 brutto, satz = b, finde_ausgang_satz(text)
+                if ist_storno(text):  # Stornorechnung: Betrag negativ, gleiche Nummer wie die Rechnung
+                    brutto, hinweis = -abs(brutto), " | Stornorechnung"
         elif art == BESTELLUEBERSICHT:  # Shop-Bestelluebersicht: Kunde, Brutto, Gebuehr
             bs = lese_bestelluebersicht(text)
             if bs and bs["brutto"]:
@@ -1958,7 +1960,7 @@ def eingang_einlesen():
         if ex:  # E-Rechnung: strukturierte Daten sind verlaesslicher als der Text
             nr_beleg = ex["nr"] or nr_beleg
             datum = ex["datum"] or datum
-            if art in (EINGANG,) + AUSGANG_RECHNUNGEN and ex["brutto"] is not None:
+            if art in (EINGANG,) + AUSGANG_RECHNUNGEN and ex["brutto"] is not None and not (art in AUSGANG_RECHNUNGEN and brutto):  # eigene Rechnungen: Endsumme im Text (mit Nachlass/Storno) gilt vor dem XML
                 brutto, satz = ex["brutto"], ex["satz"]
                 hinweis = " | E-Rechnung (XML) gelesen" if art == EINGANG else ""
             if art in AUSGANG_RECHNUNGEN and ex["kaeufer"]:
@@ -2213,8 +2215,13 @@ def kasse_zahl(t):
     return (-1 if neg else 1) * int(ziffern) / 100
 
 
+def ist_storno(text):
+    """Stornorechnung: gleiche Rechnungsnummer wie das Original, nur die Ueberschrift ist 'STORNORECHNUNG'."""
+    return bool(re.search(r"STORNO\s?RECHNUNG", text[:3000], re.I))
+
+
 def finde_endsumme(text):
-    m = re.search(r"Endsumme:?\s*(-?[\d.]+)\s*(?:€|\x80|EUR)", text)  # manche PDFs liefern das Eurozeichen als \x80
+    m = re.search(r"Endsumme:?\s*(-?\d[\d.]*)(?!\d)", text)  # Eurozeichen fehlt oder kommt als \x80
     if m:
         return kasse_zahl(m.group(1))
     b, _ = finde_betrag(text)
@@ -3039,6 +3046,9 @@ def zahlungen_synchronisieren():
     quitt = {r[0]: r[1] for r in db().execute("SELECT rechnungsnr, am FROM quittiert")}
     quitt_bezahlt = {r[0] for r in db().execute("SELECT rechnungsnr FROM quittiert WHERE bemerkung LIKE 'bezahlt%'")}  # von Hand als bezahlt bestaetigt
     abzug_set = lieferanten_abzug(settings())
+    storniert = {r[0]: r[1] for r in db().execute(
+        "SELECT rechnungsnr, MAX(datum) FROM rechnungen WHERE rechnungsnr<>'' AND belegart IN (?,?,?) AND brutto<0 "
+        "AND lower(COALESCE(notiz,'')) LIKE '%storno%' GROUP BY rechnungsnr", AUSGANG_RECHNUNGEN)}
     for r in db().execute("SELECT id, rechnungsnr, brutto, belegart, lieferant, zahlung, zahl_am, zahl_quelle, zahl_art, skonto FROM rechnungen "
                           "WHERE rechnungsnr<>'' AND belegart IN (?,?,?,?,?)", AUSGANG_RECHNUNGEN + (EINGANG,) + EINNAHME_GUTSCHRIFT).fetchall():
         p, soll = pay.get(r["rechnungsnr"]), abs(r["brutto"] or 0)
@@ -3055,6 +3065,8 @@ def zahlungen_synchronisieren():
             z, am, quelle, art = "bezahlt", quitt[r["rechnungsnr"]], "Bestätigt", ""
         elif p and z == "teilweise" and r["rechnungsnr"] in quitt_bezahlt and r["rechnungsnr"] in quitt:  # Restbetrag von Hand als erledigt bestaetigt (z. B. Stripe-Gebuehr)
             z, am, quelle, art = "bezahlt", p["am"], p["quellen"] + ", Bestätigt", p["arten"]
+        if r["rechnungsnr"] in storniert and r["belegart"] in AUSGANG_RECHNUNGEN and not p:  # Original und Storno: nichts mehr offen
+            z, am, quelle, art = "bezahlt", storniert[r["rechnungsnr"]], "Storniert", ""
         if (z, r["zahl_am"], r["zahl_quelle"], r["zahl_art"]) != (r["zahlung"], am, quelle, art) and not (
                 z == r["zahlung"] == "offen" and not r["zahl_am"] and not r["zahl_art"]):
             db().execute("UPDATE rechnungen SET zahlung=?, zahl_am=?, zahl_quelle=?, zahl_art=? WHERE id=?",
@@ -3461,6 +3473,8 @@ def monat():
                     be = finde_endsumme(text)
                     if be is not None:
                         brutto, satz = be, finde_ausgang_satz(text)
+                        if ist_storno(text):
+                            brutto = -abs(brutto)
                     ex = lese_erechnung(BELEGE / name)
                     if ex:
                         datum, nr = ex["datum"] or datum, ex["nr"] or nr
@@ -3564,7 +3578,7 @@ def paket():
             name = (r["notiz"] or "").split(" | ")[0].strip()  # sonst: Dateiname wie hochgeladen
             art_slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", r["belegart"])
             if nr and ordnername == "2_Rechnungsausgang":  # Ausgang (auch eBay): Monat_Belegart_Rechnungsnummer
-                name = f"{m}_{art_slug}_{nr}"
+                name = f"{m}_{art_slug}_{nr}" + ("_Storno" if (r["brutto"] or 0) < 0 or "storno" in (r["notiz"] or "").lower() else "")
             elif nr and ordnername == "1_Rechnungseingang":  # Eingang: Monat_Belegart_Lieferant_Rechnungsnummer
                 name = f"{m}_Rechnungseingang_" + re.sub(r"\s+", "_", (r["lieferant"] or "").strip())[:40] + "_" + nr
             if r["belegart"] == LAVIS:
