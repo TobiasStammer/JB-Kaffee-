@@ -2862,6 +2862,44 @@ def wg_avis():
     return out
 
 
+def lastschrift_avise():
+    """JURA-Lastschriftavis: [(Einzugssumme, [(Rechnungsnr, Rechnungsbetrag), ...])]. Die PDF-Schrift ist nicht lesbar,
+    deshalb per OCR (einmal je Datei, gespeichert in data/ocr)."""
+    out = []
+    for r in db().execute("SELECT datei FROM rechnungen WHERE belegart=? AND datei IS NOT NULL", (LAVIS,)).fetchall():
+        pfad = BELEGE / r["datei"]
+        if not pfad.exists():
+            continue
+        cache = DATA / "ocr" / (pfad.stem + "_avis.txt")
+        if cache.exists():
+            text = cache.read_text(encoding="utf-8")
+        else:
+            eng = _ocr_engine()
+            if eng is None:
+                continue
+            import pymupdf
+            teile = []
+            for seite in pymupdf.open(pfad):
+                res = eng(seite.get_pixmap(dpi=200).tobytes("png"))
+                teile += list(res.txts) if res is not None and res.txts else []
+            text = "\n".join(teile)
+            cache.parent.mkdir(exist_ok=True)
+            cache.write_text(text, encoding="utf-8")
+        positionen, summe, nr, werte = [], 0.0, None, []
+        for z in (x.strip() for x in text.splitlines()):
+            if re.fullmatch(r"[A-Z0-9]*(?:RE|GS|G)\d{5,}", z):
+                nr, werte = z, []
+            elif nr and re.fullmatch(r"-?\d[\d.]*,\d{2}-?", z):
+                werte.append(_betrag_de(z))
+                if len(werte) == 3:  # Betrag, Skonto, Zahlbetrag
+                    positionen.append((nr, abs(werte[0])))
+                    summe += werte[2]
+                    nr = None
+        if positionen:
+            out.append((round(summe, 2), positionen))
+    return out
+
+
 def bank_zahlungen():
     """Ordnet Bankbuchungen ueber die Rechnungsnummer im Verwendungszweck Rechnungen zu."""
     ausg = {r["rechnungsnr"]: r["brutto"] for r in db().execute(
@@ -2869,6 +2907,7 @@ def bank_zahlungen():
         AUSGANG_RECHNUNGEN + EINNAHME_GUTSCHRIFT)}
     kd_map = {}
     avis = wg_avis()
+    lavise = lastschrift_avise()
     liste_eintraege, _ = liste_waehlen(listen_laden(), "alle")  # auch Rechnungen, deren PDF noch fehlt
     for nr, e in liste_eintraege.items():
         if nr.startswith(NUMMERNKREISE):
@@ -2901,7 +2940,10 @@ def bank_zahlungen():
                 treffer += _ausgang_fallback(text, b["betrag"], ausg, kd_map)
             treffer += [(nr, abs(br)) for nr, br in eing.items() if br < 0 and _nr_im_text(nr, nt)]
         else:  # Zahlungsausgang an Lieferanten
-            treffer += [(nr, abs(br)) for nr, br in eing.items() if br > 0 and _nr_im_text(nr, nt)]
+            if "jura" in nt:  # Sammeleinzug laut Lastschriftavis ('sh. Avis vom ...'): Summe = Buchung -> alle Rechnungen daraus
+                treffer += next((list(pos) for summe, pos in lavise if abs(summe + b["betrag"]) <= 0.011), [])
+            if not treffer:
+                treffer += [(nr, abs(br)) for nr, br in eing.items() if br > 0 and _nr_im_text(nr, nt)]
         if not treffer and b["betrag"] > 0 and "wertgarantie" in _norm(text):
             # Schadenabrechnung (Info-Schreiben): Summe = Bankeingang -> die dort genannten Kundenrechnungen sind bezahlt
             for a in avis:
