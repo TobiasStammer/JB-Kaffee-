@@ -21,7 +21,7 @@ function kt_ma_t( $n ) {
 }
 
 function kt_ma_rights_list() {
-	return array( 'putz' => 'Putzplan', 'zeit' => 'Eigene Arbeitszeit sehen', 'verwalten' => 'Arbeitszeiten aller verwalten', 'rechte' => 'Zugriffsrechte verwalten' );
+	return array( 'putz' => 'Glanzzeit', 'zeit' => 'Eigene Arbeitszeit sehen', 'verwalten' => 'Arbeitszeiten aller verwalten', 'rechte' => 'Zugriffsrechte verwalten' );
 }
 
 function kt_ma_access( $sid ) {
@@ -48,8 +48,13 @@ function kt_ma_daily() {
 	return array( 'd1' => 'Vorführgeräte pflegen', 'd2' => 'Geräte sauber halten', 'd3' => 'Wassertank voll?', 'd4' => 'Bohnen voll?', 'd5' => 'Trester leer?', 'd6' => 'Saugen (bei Bedarf)' );
 }
 
-function kt_ma_friday() {
-	return array( 'f1' => 'Geräte abstauben', 'f2' => 'Oberflächen abstauben', 'f3' => 'Saugen und nass wischen', 'f4' => 'Mülleimer und Gelben Sack leeren', 'f5' => 'Putzlappen ausschütteln und einpacken' );
+/* Wochenputz-Aufgaben; mit $monday kommt alle 2 Wochen das Entkalkerbad dazu (gezaehlt ab KW 50/2026) */
+function kt_ma_friday( $monday ) {
+	$t = array( 'f1' => 'Geräte abstauben', 'f2' => 'Oberflächen abstauben', 'f3' => 'Saugen und nass wischen', 'f6' => 'Toilette reinigen', 'f4' => 'Mülleimer und Gelben Sack leeren', 'f5' => 'Putzlappen ausschütteln und einpacken' );
+	if ( (int) round( ( $monday - strtotime( '2026-12-07 12:00:00 UTC' ) ) / 604800 ) % 2 === 0 ) {
+		$t['z1'] = 'Entkalkerbad neu ansetzen (alle 2 Wochen)';
+	}
+	return $t;
 }
 
 function kt_ma_key() {
@@ -336,6 +341,17 @@ function kt_ma_week( $off ) {
 	return array( $off, $monday, gmdate( 'o-W', $monday ) );
 }
 
+/* Tag des Wochenputzes (1 = Mo ... 5 = Fr): Freitag, bei Feiertag der letzte Arbeitstag davor */
+function kt_ma_wday( $monday ) {
+	for ( $i = 4; $i >= 0; $i-- ) {
+		$t = $monday + $i * 86400;
+		if ( ! isset( kt_ze_holidays( (int) gmdate( 'Y', $t ) )[ gmdate( 'Y-m-d', $t ) ] ) ) {
+			return $i + 1;
+		}
+	}
+	return 0;
+}
+
 function kt_ma_putz( $me, $off ) {
 	global $wpdb;
 	list( $off, $monday, $week ) = kt_ma_week( $off );
@@ -350,7 +366,7 @@ function kt_ma_putz( $me, $off ) {
 		$ds     = gmdate( 'Y-m-d', $t );
 		$days[] = array( 'd' => gmdate( 'd.m.', $t ), 'today' => $ds === current_time( 'Y-m-d' ), 'future' => $ds > current_time( 'Y-m-d' ), 'holiday' => kt_ze_holidays( (int) gmdate( 'Y', $t ) )[ $ds ] ?? '' );
 	}
-	return array( 'ok' => true, 'off' => $off, 'kw' => (int) gmdate( 'W', $monday ), 'from' => gmdate( 'd.m.', $monday ), 'to' => gmdate( 'd.m.Y', $monday + 4 * 86400 ), 'days' => $days, 'daily' => kt_ma_daily(), 'friday' => kt_ma_friday(), 'done' => (object) $done );
+	return array( 'ok' => true, 'off' => $off, 'kw' => (int) gmdate( 'W', $monday ), 'from' => gmdate( 'd.m.', $monday ), 'to' => gmdate( 'd.m.Y', $monday + 4 * 86400 ), 'days' => $days, 'wtag' => kt_ma_wday( $monday ), 'daily' => kt_ma_daily(), 'friday' => kt_ma_friday( $monday ), 'done' => (object) $done );
 }
 
 /* Abhaken nur in der laufenden Woche und nicht im Voraus; zuruecknehmen kann man nur eigene Haken */
@@ -363,7 +379,11 @@ function kt_ma_tick( $me, $in ) {
 		if ( $day < 1 || $day > 5 || gmdate( 'Y-m-d', $monday + ( $day - 1 ) * 86400 ) > current_time( 'Y-m-d' ) ) {
 			return array( 'ok' => false, 'err' => 'tag' );
 		}
-	} elseif ( isset( kt_ma_friday()[ $task ] ) ) {
+	} elseif ( isset( kt_ma_friday( $monday )[ $task ] ) ) {
+		$w = kt_ma_wday( $monday );
+		if ( ! $w || gmdate( 'Y-m-d', $monday + ( $w - 1 ) * 86400 ) > current_time( 'Y-m-d' ) ) {
+			return array( 'ok' => false, 'err' => 'tag' );
+		}
 		$day = 0;
 	} else {
 		return array( 'ok' => false, 'err' => 'action' );
@@ -795,7 +815,7 @@ function register(){view='reg';head('Neu registrieren',function(){login('');});
   }).catch(function(){e.textContent='Keine Verbindung.';});};
 }
 function start(){view='start';head('Hallo '+B.me.split(' ')[0],false);
- var tiles=[['putz','Putzplan','Tägliche Aufgaben und Freitagsputz',function(){day=0;putz(0);}],
+ var tiles=[['putz','Glanzzeit','Was heute im Laden zu tun ist',function(){day=0;putz(0);}],
   ['zeit','Meine Arbeitszeit','Deine Zeiten und Urlaub',function(){zeit('');}],
   ['verwalten','Arbeitszeiten verwalten','Alle Mitarbeiter, nachtragen und ändern',function(){team('');}],
   ['rechte','Zugriffsrechte','Passwörter und Rechte vergeben',access]].filter(function(t){return B.rights.indexOf(t[0])>=0;});
@@ -866,7 +886,7 @@ function password(){view='pw';head('Passwort ändern',true);
   if($('n1').value!==$('n2').value){e.textContent='Die beiden neuen Passwörter sind verschieden.';return;}
   call({a:'passwort',old:$('o').value,'new':$('n1').value},function(n){e.className=n.ok?'ok':'err';e.textContent=n.ok?'Passwort geändert.':n.msg;if(n.ok)$('f').reset();});};
 }
-function putz(off){view='putz';head('Putzplan',true);M.innerHTML='<p class="hint">Lade …</p>';call({a:'putz',off:off},drawPutz);}
+function putz(off){view='putz';head('Glanzzeit',true);M.innerHTML='<p class="hint">Lade …</p>';call({a:'putz',off:off},drawPutz);}
 function item(id,label,d,locked){
  var x=P.done[id+'_'+d],off=locked||(x&&!x.own);
  return '<button class="task'+(x?' done':'')+'" data-t="'+id+'" data-d="'+d+'"'+(off?' disabled':'')+'><i>'+(x?'&#10003;':'')+'</i><span>'+esc(label)+'</span>'+(x?'<small title="'+esc(x.n)+'">'+esc(x.i)+'<br>'+esc(x.w)+'</small>':'')+'</button>';
@@ -877,12 +897,17 @@ function drawPutz(r){
  if(!day){day=5;r.days.forEach(function(d,i){if(d.today)day=i+1;});}
  var cur=r.off===0,d=r.days[day-1];
  var h='<div class="nav"><button id="pv"'+(r.off<=-12?' disabled':'')+'>&lsaquo;</button><div>KW '+r.kw+' &middot; '+r.from+' &ndash; '+r.to+'</div><button id="nx"'+(cur?' disabled':'')+'>&rsaquo;</button></div>';
- h+='<h2>Täglich</h2><div class="days">'+r.days.map(function(x,i){return '<button data-day="'+(i+1)+'" class="'+(day===i+1?'on ':'')+(x.today?'today':'')+'">'+WD[i]+'<small>'+x.d+'</small></button>';}).join('')+'</div>';
- if(d.holiday)h+='<p class="hint">Feiertag: '+esc(d.holiday)+'</p>';
- if(!cur)h+='<p class="hint">Frühere Woche, nur zum Ansehen.</p>';else if(d.future)h+='<p class="hint">Dieser Tag liegt noch in der Zukunft.</p>';
- Object.keys(r.daily).forEach(function(id){h+=item(id,r.daily[id],day,!cur||d.future);});
- h+='<h2>Jeden Freitag</h2>';
- Object.keys(r.friday).forEach(function(id){h+=item(id,r.friday[id],0,!cur);});
+ h+='<div class="days">'+r.days.map(function(x,i){return '<button data-day="'+(i+1)+'" class="'+(day===i+1?'on ':'')+(x.today?'today':'')+'">'+WD[i]+'<small>'+x.d+'</small></button>';}).join('')+'</div>';
+ if(d.holiday){h+='<p class="hint">Feiertag: '+esc(d.holiday)+'. Heute ist nichts zu tun.</p>';}
+ else{
+  var big=day===r.wtag,locked=!cur||d.future;
+  if(!cur)h+='<p class="hint">Frühere Woche, nur zum Ansehen.</p>';else if(d.future)h+='<p class="hint">Dieser Tag liegt noch in der Zukunft.</p>';
+  h+='<h2>Jeden Tag</h2>';
+  /* am Wochenputz-Tag entfaellt "Saugen (bei Bedarf)", weil ohnehin gesaugt wird */
+  Object.keys(r.daily).forEach(function(id){if(!(big&&id==='d6'))h+=item(id,r.daily[id],day,locked);});
+  if(big){h+='<h2>'+(day===5?'Freitagsputz':'Wochenputz (Freitag ist Feiertag)')+'</h2>';
+   Object.keys(r.friday).forEach(function(id){h+=item(id,r.friday[id],0,locked);});}
+ }
  M.innerHTML=h;
  document.getElementById('pv').onclick=function(){putz(r.off-1);};
  document.getElementById('nx').onclick=function(){day=0;putz(r.off+1);};
@@ -901,7 +926,7 @@ function zeit(ym){view='zeit';head('Arbeitszeit',true);M.innerHTML='<p class="hi
  document.getElementById('nx').onclick=function(){zeit(r.next);};
 });}
 OUT.onclick=function(){post({a:'logout'}).then(function(){location.reload();});};
-/* beim Zurueckkehren in die App den Putzplan auffrischen */
+/* beim Zurueckkehren in die App die Glanzzeit auffrischen */
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&view==='putz'&&P)call({a:'putz',off:P.off},drawPutz);});
 if(B.me)start();else login('');
 })();
