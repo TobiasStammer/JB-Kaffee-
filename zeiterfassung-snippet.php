@@ -745,6 +745,7 @@ input,select{width:100%;padding:14px;border:1px solid #c4c4c4;border-radius:8px;
 <h1 id="h-title">Willkommen</h1>
 <p class="sub" id="h-sub">Bitte Karte ans Tablet halten</p>
 <p class="sub" id="snd" hidden style="font-size:16px;color:#888">Ton aus: einmal auf den Bildschirm tippen</p>
+<div id="stat" style="position:fixed;right:14px;bottom:10px;font-size:15px;color:#888"></div>
 <div class="nfc"><i></i><i></i><i></i>
 <svg viewBox="0 0 260 260" aria-hidden="true">
 <g fill="none" stroke="#334155" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
@@ -841,7 +842,8 @@ function home(){clearTimeout(S.timer);S.uid='';S.sess='';S.mode='';S.token='';S.
 function tick(){var n=new Date();$('clk').textContent=n.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'});
  $('dat').textContent=n.toLocaleDateString('de-DE',{weekday:'long',day:'2-digit',month:'long',year:'numeric'});}
 setInterval(tick,1000);tick();
-function post(o){if(S.sess&&o.a!=='pin'&&String(o.a).indexOf('adm_')!==0)o.sess=S.sess;return fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o),cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json();});}
+function post(o){if(S.sess&&o.a!=='pin'&&String(o.a).indexOf('adm_')!==0)o.sess=S.sess;var c=new AbortController(),t=setTimeout(function(){c.abort();},12000);
+ return fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o),cache:'no-store',signal:c.signal}).then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json();}).finally(function(){clearTimeout(t);});}
 function msg(ico,title,text,cls,ms,snd){beep(snd||(cls==='bad'?'err':'ok'));$('m-ico').textContent=ico;$('m-title').textContent=title;$('m-text').textContent=text||'';
  $('s-msg').className='screen msg-'+cls;show('msg');later(ms||4500);}
 function greet(){var h=new Date().getHours();return h<11?'Guten Morgen':(h<18?'Hallo':'Guten Abend');}
@@ -876,7 +878,7 @@ function stamp(t){
   if(!r.ok){if(r.name||r.allowed){showAct(r);}else{msg('⚠','Nicht möglich','Bitte Karte erneut halten.','bad');}return;}
   var txt={kommen:'Kommen gebucht um ',pause_start:'Pause gestartet um ',pause_ende:'Pause beendet um ',gehen:'Gehen gebucht um '}[r.done]+r.time+' Uhr'+(r.done==='gehen'||r.done==='pause_start'?'. Heute gearbeitet: '+r.today.net+' h':'');
   msg(r.done==='gehen'?'👋':'✓',r.done==='gehen'?'Schönen Feierabend, '+r.name:'Danke, '+r.name,txt,'ok',4000,r.done);
- }).catch(function(){msg('⚠','Keine Verbindung','Buchung wurde NICHT gespeichert. Bitte erneut versuchen.','bad',6000);});
+ }).catch(function(){msg('⚠','Keine Verbindung','Buchung nicht bestätigt. Bitte erneut anmelden und den Status prüfen.','bad',6000);});
 }
 /* Urlaub */
 var kinds=$('l-kind');Object.keys(KIND).forEach(function(k){var o=document.createElement('option');o.value=k;o.textContent=KIND[k];kinds.appendChild(o);});
@@ -989,17 +991,30 @@ function enrol(uid){
   msg('\u2713','Karte zugeordnet',nm+' kann jetzt stempeln.','ok',5000);
  }).catch(function(){S.mode='';msg('\u26A0','Keine Verbindung','Nichts gespeichert. Bitte erneut versuchen.','bad',6000);});}
 /* NFC */
-function wake(){try{navigator.wakeLock&&navigator.wakeLock.request('screen').catch(function(){});}catch(e){}}
+var NET=true,NFC=false,WL=null,starting=false;
+function stat(){var e=$('stat'),ok=NET&&NFC;e.textContent='\u25cf '+(!NET?'Keine Verbindung':(!NFC?'NFC nicht aktiv':'Bereit'));e.style.color=ok?'#2f7d4f':'#a8392f';}
+function wake(){try{if(!navigator.wakeLock||(WL&&!WL.released)||document.visibilityState!=='visible')return;navigator.wakeLock.request('screen').then(function(l){WL=l;}).catch(function(){});}catch(e){}}
 function warn(t,btn){var w=$('warn');w.textContent=t;w.hidden=!t;$('h-btn').hidden=!btn;}
 async function startNfc(){
- if(!('NDEFReader' in window)){warn('NFC nicht verfügbar: bitte Chrome auf dem Android-Tablet verwenden.',false);return;}
+ if(!('NDEFReader' in window)){warn('NFC nicht verf\u00fcgbar: bitte Chrome auf dem Android-Tablet verwenden.',false);stat();return;}
+ if(starting)return;starting=true;
  try{
   if(S.ac)S.ac.abort();S.ac=new AbortController();
   var r=new NDEFReader();await r.scan({signal:S.ac.signal});
   r.onreading=function(e){onUid(e.serialNumber);};
-  warn('',false);wake();
- }catch(e){warn('NFC ist noch nicht aktiv ('+e.name+'). Bitte tippen, dann die Berechtigung erlauben.',true);}
+  NFC=true;warn('',false);wake();
+ }catch(e){NFC=false;warn('NFC ist noch nicht aktiv ('+e.name+'). Bitte tippen, dann die Berechtigung erlauben.',true);}
+ starting=false;stat();
 }
+function ping(){var c=new AbortController(),t=setTimeout(function(){c.abort();},10000);
+ fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"a":"ping"}',cache:'no-store',signal:c.signal}).then(function(r){return r.json();}).then(function(){NET=true;},function(){NET=false;}).then(function(){clearTimeout(t);stat();});}
+/* Alle 15 s: Wachsperre erneuern, ausgefallenes NFC neu starten. Alle 2 Min: Server pruefen. Alle 5 Min im Leerlauf: NFC vorsorglich neu starten. */
+setInterval(function(){wake();if(!NFC&&document.visibilityState==='visible')startNfc();},15000);
+setInterval(ping,120000);
+setInterval(function(){if(!$('s-home').hidden&&!S.mode&&document.visibilityState==='visible')startNfc();},300000);
+['focus','pageshow','online'].forEach(function(ev){window.addEventListener(ev,function(){wake();startNfc();ping();});});
+window.addEventListener('offline',function(){NET=false;stat();});
+document.addEventListener('click',wake);
 $('b-start').onclick=startNfc;
 /* Anmeldung ohne Chip + Codes setzen: ein gemeinsames Ziffernfeld */
 var PIN={v:'',cb:null};
@@ -1041,7 +1056,7 @@ $('adm-code').onclick=function(){liste('F\u00fcr wen ist der Code?',function(x){
 });};
 document.addEventListener('click',function(){var e=document.documentElement;if(!document.fullscreenElement&&e.requestFullscreen)e.requestFullscreen().catch(function(){});});
 document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')startNfc();});
-startNfc();home();
+startNfc();home();ping();
 })();
 </script>
 </body>
