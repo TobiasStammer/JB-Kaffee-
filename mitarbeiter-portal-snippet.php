@@ -3,6 +3,7 @@
  * Anmeldung: Name + eigenes Portal-Passwort (der Tablet-Code bleibt davon unberuehrt).
  * Rechte je Person: Putzplan, eigene Zeiten, Zeiten aller verwalten, Zugriffsrechte verwalten.
  * Der Master der Zeiterfassung hat immer alle Rechte; seinen Zugang aendert im Portal nur er selbst.
+ * Neue Registrierungen (Name + Passwort) sind erst nach Freischaltung nutzbar (Portal oder Backend).
  * Setzt das Zeiterfassungs-Snippet voraus (Mitarbeiter, Buchungen).
  * Eigene Tabellen: kt_ma_putz, kt_ma_access (Passwort + Rechte), kt_ma_audit (Aenderungen an Zeiten).
  * Einbau: Code Snippets, PHP, "Ueberall ausfuehren" (Deploy: deploy-mitarbeiter-portal.ps1). */
@@ -235,6 +236,86 @@ function kt_ma_own_pass( $me, $in ) {
 	}
 	kt_ma_session( $sid, kt_ma_access( $sid )->pass );
 	return array( 'ok' => true );
+}
+
+/* ---------- Neue Registrierung (wird erst durch Freischalten nutzbar) ---------- */
+
+function kt_ma_regs() {
+	$r = get_option( 'kt_ma_reg', array() );
+	return is_array( $r ) ? $r : array();
+}
+
+function kt_ma_register( $in ) {
+	if ( ! kt_ma_key_ok( $in['k'] ?? '' ) ) {
+		return array( 'ok' => false, 'msg' => 'Dieser Link ist nicht mehr gültig.' );
+	}
+	$name = mb_substr( trim( sanitize_text_field( (string) ( $in['name'] ?? '' ) ) ), 0, 80 );
+	$pass = (string) ( $in['pass'] ?? '' );
+	if ( mb_strlen( $name ) < 3 ) {
+		return array( 'ok' => false, 'msg' => 'Bitte Vor- und Nachnamen eingeben.' );
+	}
+	if ( mb_strlen( $pass ) < 8 || strlen( $pass ) > 72 ) {
+		return array( 'ok' => false, 'msg' => 'Das Passwort braucht mindestens 8 Zeichen (höchstens 72).' );
+	}
+	$ip   = 'kt_ma_rg_' . md5( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) );
+	$regs = kt_ma_regs();
+	if ( (int) get_transient( $ip ) >= 5 || count( $regs ) >= 10 ) {
+		return array( 'ok' => false, 'msg' => 'Gerade sind keine weiteren Registrierungen möglich.' );
+	}
+	set_transient( $ip, (int) get_transient( $ip ) + 1, 86400 );
+	$regs[ wp_generate_password( 12, false, false ) ] = array( 'name' => $name, 'pass' => password_hash( $pass, PASSWORD_DEFAULT ), 'ts' => current_time( 'mysql' ) );
+	update_option( 'kt_ma_reg', $regs, false );
+	wp_mail( KT_ZE_MAIL_TO, 'Mitarbeiter-Portal: neue Registrierung', $name . " hat sich im Mitarbeiter-Portal registriert und wartet auf Freischaltung.\n\nFreischalten: " . admin_url( 'admin.php?page=kt-ma' ) );
+	return array( 'ok' => true );
+}
+
+/* Offene Registrierungen samt moeglicher Zuordnung; $master = darf auch einem Master zuordnen */
+function kt_ma_reg_list( $master ) {
+	global $wpdb;
+	$targets = array();
+	foreach ( $wpdb->get_results( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' WHERE active=1 ORDER BY name' ) as $st ) {
+		if ( $st->is_master && ! $master ) {
+			continue;
+		}
+		$acc       = kt_ma_access( (int) $st->id );
+		$targets[] = array( 'id' => (int) $st->id, 'name' => $st->name, 'pass' => $acc && $acc->pass !== '' );
+	}
+	$out = array();
+	foreach ( kt_ma_regs() as $rid => $r ) {
+		$match = 0;
+		foreach ( $targets as $t ) {
+			if ( mb_strtolower( $t['name'] ) === mb_strtolower( $r['name'] ) ) {
+				$match = $t['id'];
+			}
+		}
+		$out[] = array( 'rid' => (string) $rid, 'name' => $r['name'], 'when' => mysql2date( 'd.m.Y H:i', $r['ts'] ), 'match' => $match );
+	}
+	return array( 'regs' => $out, 'targets' => $targets );
+}
+
+/* Freischalten ($target = Mitarbeiter-ID oder "new") oder ablehnen. Rueckgabe: '' oder Fehlertext. */
+function kt_ma_reg_decide( $rid, $target, $approve, $master ) {
+	global $wpdb;
+	$regs = kt_ma_regs();
+	if ( ! isset( $regs[ $rid ] ) ) {
+		return 'Diese Registrierung gibt es nicht mehr.';
+	}
+	if ( $approve ) {
+		if ( $target === 'new' ) {
+			$wpdb->insert( kt_ze_t( 'staff' ), array( 'name' => $regs[ $rid ]['name'], 'uid' => '', 'email' => '', 'vac_days' => 30, 'active' => 1, 'is_master' => 0, 'created' => current_time( 'mysql' ) ) );
+			$st = kt_ma_staff( (int) $wpdb->insert_id );
+		} else {
+			$st = kt_ma_staff( (int) $target );
+		}
+		if ( ! $st || ( $st->is_master && ! $master ) ) {
+			return 'Bitte auswählen, zu wem die Registrierung gehört.';
+		}
+		$acc = kt_ma_access( (int) $st->id );
+		$wpdb->replace( kt_ma_t( 'access' ), array( 'staff_id' => (int) $st->id, 'pass' => $regs[ $rid ]['pass'], 'rights' => implode( ',', kt_ma_rights( $st, $acc ) ) ) );
+	}
+	unset( $regs[ $rid ] );
+	update_option( 'kt_ma_reg', $regs, false );
+	return '';
 }
 
 /* ---------- Putzplan ---------- */
@@ -484,6 +565,9 @@ function kt_ma_api( $in ) {
 	if ( $a === 'login' ) {
 		return kt_ma_login( $in );
 	}
+	if ( $a === 'register' ) {
+		return kt_ma_register( $in );
+	}
 	$me = kt_ma_user();
 	if ( ! $me ) {
 		return array( 'ok' => false, 'err' => 'session' );
@@ -497,7 +581,7 @@ function kt_ma_api( $in ) {
 		return kt_ma_own_pass( $me, $in );
 	}
 	// Jede weitere Aktion verlangt das passende Recht
-	$need = array( 'putz' => 'putz', 'tick' => 'putz', 'zeit' => 'zeit', 'team' => 'verwalten', 'person' => 'verwalten', 'day' => 'verwalten', 'daysave' => 'verwalten', 'access' => 'rechte', 'accessset' => 'rechte' );
+	$need = array( 'putz' => 'putz', 'tick' => 'putz', 'zeit' => 'zeit', 'team' => 'verwalten', 'person' => 'verwalten', 'day' => 'verwalten', 'daysave' => 'verwalten', 'access' => 'rechte', 'accessset' => 'rechte', 'regset' => 'rechte' );
 	if ( ! isset( $need[ $a ] ) ) {
 		return array( 'ok' => false, 'err' => 'action' );
 	}
@@ -520,7 +604,10 @@ function kt_ma_api( $in ) {
 		case 'daysave':
 			return kt_ma_day_save( $me, $in );
 		case 'access':
-			return kt_ma_access_list( $me );
+			return kt_ma_access_list( $me ) + kt_ma_reg_list( (bool) $me->is_master );
+		case 'regset':
+			$err = kt_ma_reg_decide( (string) ( $in['rid'] ?? '' ), (string) ( $in['target'] ?? '' ), ! empty( $in['approve'] ), (bool) $me->is_master );
+			return array( 'ok' => $err === '', 'msg' => $err );
 		default:
 			return kt_ma_access_set( $me, $in );
 	}
@@ -686,14 +773,26 @@ function post(o){return fetch(location.pathname,{method:'POST',headers:{'Content
 function call(o,cb){var n=++seq;post(o).then(function(r){if(n!==seq)return;if(!r.ok&&r.err==='session'){B.me='';login('Bitte neu anmelden.');return;}cb(r);}).catch(function(){if(n===seq)M.insertAdjacentHTML('afterbegin','<p class="err">Keine Verbindung. Bitte noch einmal versuchen.</p>');});}
 function head(title,back){seq++;T.textContent=title;BK.hidden=!back;BK.textContent='← '+(typeof back==='function'?'Zurück':'Start');BK.onclick=typeof back==='function'?back:start;OUT.hidden=!B.me;window.scrollTo(0,0);}
 function login(msg){view='login';head('Mitarbeiter-Portal',false);
- if(!B.k||!B.staff.length){M.innerHTML='<div class="card">'+esc(msg||'')+' Bitte öffne den Portal-Link erneut. Erscheint kein Name, fehlt noch dein Passwort.</div>';return;}
- M.innerHTML='<form class="card" id="f"><label for="n">Name</label><select id="n">'+B.staff.map(function(s){return '<option value="'+s.id+'">'+esc(s.name)+'</option>';}).join('')+'</select><label for="p">Passwort</label><input id="p" type="password" maxlength="72" autocomplete="current-password"><button class="btn">Anmelden</button><p class="err" id="e">'+esc(msg||'')+'</p></form>';
+ if(!B.k){M.innerHTML='<div class="card">'+esc(msg||'')+' Bitte öffne den Portal-Link erneut.</div>';return;}
+ var neu='<button type="button" class="sec" id="reg">Neu registrieren</button>';
+ if(!B.staff.length){M.innerHTML='<div class="card">'+esc(msg||'')+' Noch ist niemand freigeschaltet.'+neu+'</div>';document.getElementById('reg').onclick=register;return;}
+ M.innerHTML='<form class="card" id="f"><label for="n">Name</label><select id="n">'+B.staff.map(function(s){return '<option value="'+s.id+'">'+esc(s.name)+'</option>';}).join('')+'</select><label for="p">Passwort</label><input id="p" type="password" maxlength="72" autocomplete="current-password"><button class="btn">Anmelden</button>'+neu+'<p class="err" id="e">'+esc(msg||'')+'</p></form>';
+ document.getElementById('reg').onclick=register;
  document.getElementById('f').onsubmit=function(ev){ev.preventDefault();
   post({a:'login',k:B.k,id:document.getElementById('n').value,pass:document.getElementById('p').value}).then(function(r){
    if(r.ok){B.me=r.name;B.rights=r.rights;start();return;}
    document.getElementById('p').value='';
    document.getElementById('e').textContent=r.err==='locked'?'Zu viele Fehlversuche. Bitte später erneut versuchen.':(r.err==='pass'?'Name oder Passwort stimmt nicht.':'Dieser Link ist nicht mehr gültig.');
   }).catch(function(){document.getElementById('e').textContent='Keine Verbindung.';});};
+}
+function register(){view='reg';head('Neu registrieren',function(){login('');});
+ M.innerHTML='<form class="card" id="f"><label>Vor- und Nachname</label><input id="rn" maxlength="80" autocomplete="name"><label>Passwort (mindestens 8 Zeichen)</label><input id="r1" type="password" maxlength="72" autocomplete="new-password"><label>Passwort wiederholen</label><input id="r2" type="password" maxlength="72" autocomplete="new-password"><button class="btn">Registrieren</button><p class="err" id="e"></p></form>';
+ document.getElementById('f').onsubmit=function(ev){ev.preventDefault();var e=document.getElementById('e'),p=document.getElementById('r1').value;
+  if(p!==document.getElementById('r2').value){e.textContent='Die beiden Passwörter sind verschieden.';return;}
+  post({a:'register',k:B.k,name:document.getElementById('rn').value,pass:p}).then(function(r){
+   if(!r.ok){e.textContent=r.msg;return;}
+   M.innerHTML='<div class="card"><b>Danke, deine Registrierung ist angekommen.</b><p class="hint">Du kannst dich anmelden, sobald sie freigeschaltet wurde.</p></div>';
+  }).catch(function(){e.textContent='Keine Verbindung.';});};
 }
 function start(){view='start';head('Hallo '+B.me.split(' ')[0],false);
  var tiles=[['putz','Putzplan','Tägliche Aufgaben und Freitagsputz',function(){day=0;putz(0);}],
@@ -749,9 +848,12 @@ function dayEdit(id,date){var back=function(){person(id,date.slice(0,7));};view=
 });}
 function access(){view='access';head('Zugriffsrechte',true);loading();call({a:'access'},function(r){
  if(!r.ok){fail(r);return;}
- M.innerHTML='<p class="hint">Wer noch kein Passwort hat, kann sich nicht anmelden. Passwort mindestens 8 Zeichen.</p>'+r.staff.map(function(s){
+ var rg=r.regs.map(function(g){return '<div class="card" data-rid="'+esc(g.rid)+'"><h2 style="margin-top:0">Neu: '+esc(g.name)+'</h2><p class="hint">registriert am '+esc(g.when)+'</p><label>Gehört zu</label><select><option value="">Bitte wählen</option>'+r.targets.map(function(t){return '<option value="'+t.id+'"'+(t.id===g.match?' selected':'')+'>'+esc(t.name)+(t.pass?' (Passwort wird ersetzt)':'')+'</option>';}).join('')+'<option value="new">Neuer Mitarbeiter</option></select><button class="btn" data-ok="1">Freischalten</button><button class="sec" data-ok="0">Ablehnen</button><p class="err"></p></div>';}).join('');
+ M.innerHTML=rg+'<p class="hint">Wer noch kein Passwort hat, kann sich nicht anmelden. Passwort mindestens 8 Zeichen.</p>'+r.staff.map(function(s){
   var off=s.locked?' disabled':'';
   return '<form class="card" data-id="'+s.id+'"><h2 style="margin-top:0">'+esc(s.name)+'</h2>'+Object.keys(r.list).map(function(k){return '<label class="check"><input type="checkbox" value="'+k+'"'+(s.rights.indexOf(k)>=0?' checked':'')+(s.master||s.locked?' disabled':'')+'>'+esc(r.list[k])+'</label>';}).join('')+(s.master?'<p class="hint">Master: hat immer alle Rechte.</p>':'')+'<label>'+(s.pass?'Neues Passwort (leer = unverändert)':'Passwort vergeben (noch keins)')+'</label><input type="password" maxlength="72" autocomplete="new-password"'+off+'><button class="btn"'+off+'>Speichern</button><p></p></form>';}).join('');
+ M.querySelectorAll('[data-ok]').forEach(function(b){b.onclick=function(){var c=b.parentNode;
+  call({a:'regset',rid:c.getAttribute('data-rid'),target:c.querySelector('select').value,approve:+b.getAttribute('data-ok')},function(n){if(n.ok){access();return;}c.querySelector('p.err').textContent=n.msg||'Das ging nicht.';});};});
  M.querySelectorAll('form').forEach(function(f){f.onsubmit=function(ev){ev.preventDefault();
   var id=+f.getAttribute('data-id'),pw=f.querySelector('input[type=password]'),m=f.querySelector('p:last-child');
   post({a:'accessset',id:id,pass:pw.value,rights:[].map.call(f.querySelectorAll('input[type=checkbox]:checked'),function(c){return c.value;})}).then(function(n){
@@ -843,6 +945,11 @@ function kt_ma_admin_page() {
 		delete_option( 'kt_ma_key' );
 		echo '<div class="notice notice-success"><p>Neuer Link erzeugt. Der alte gilt nicht mehr, alle wurden abgemeldet.</p></div>';
 	}
+	if ( isset( $_POST['kt_ma_reg'] ) ) {
+		check_admin_referer( 'kt_ma' );
+		$err = kt_ma_reg_decide( (string) wp_unslash( $_POST['rid'] ?? '' ), sanitize_key( $_POST['target'] ?? '' ), (bool) (int) $_POST['kt_ma_reg'], true );
+		echo '<div class="notice notice-' . ( $err ? 'error' : 'success' ) . '"><p>' . esc_html( $err ?: 'Erledigt.' ) . '</p></div>';
+	}
 	if ( isset( $_POST['kt_ma_save'] ) ) {
 		check_admin_referer( 'kt_ma' );
 		$err = kt_ma_save_access( (int) $_POST['kt_ma_save'], array_map( 'sanitize_key', (array) ( $_POST['rights'] ?? array() ) ), (string) wp_unslash( $_POST['pass'] ?? '' ) );
@@ -850,6 +957,20 @@ function kt_ma_admin_page() {
 	}
 	echo '<div class="wrap"><h1>Mitarbeiter-Portal</h1><p>Diesen Link nur an Mitarbeiter weitergeben. Am Handy öffnen und „Zum Startbildschirm hinzufügen“.</p>';
 	echo '<p><input type="text" readonly class="large-text code" onclick="this.select()" value="' . esc_attr( home_url( '/' . KT_MA_SLUG . '/?k=' . kt_ma_key() ) ) . '"></p>';
+	$rl = kt_ma_reg_list( true );
+	if ( $rl['regs'] ) {
+		echo '<h2>Neue Registrierungen</h2><table class="widefat striped"><tbody>';
+		foreach ( $rl['regs'] as $g ) {
+			echo '<tr><td><strong>' . esc_html( $g['name'] ) . '</strong><br>' . esc_html( $g['when'] ) . '</td><td><form method="post">';
+			wp_nonce_field( 'kt_ma' );
+			echo '<input type="hidden" name="rid" value="' . esc_attr( $g['rid'] ) . '">Gehört zu <select name="target"><option value="">Bitte wählen</option>';
+			foreach ( $rl['targets'] as $t ) {
+				echo '<option value="' . (int) $t['id'] . '"' . ( $t['id'] === $g['match'] ? ' selected' : '' ) . '>' . esc_html( $t['name'] . ( $t['pass'] ? ' (Passwort wird ersetzt)' : '' ) ) . '</option>';
+			}
+			echo '<option value="new">Neuer Mitarbeiter</option></select> <button class="button button-primary" name="kt_ma_reg" value="1">Freischalten</button> <button class="button" name="kt_ma_reg" value="0">Ablehnen</button></form></td></tr>';
+		}
+		echo '</tbody></table>';
+	}
 	echo '<h2>Passwörter und Rechte</h2><p>Ohne Passwort kann sich niemand anmelden. Mindestens 8 Zeichen.</p><table class="widefat striped"><thead><tr><th>Name</th><th>Rechte</th><th>Passwort</th></tr></thead><tbody>';
 	foreach ( $wpdb->get_results( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' WHERE active=1 ORDER BY name' ) as $s ) {
 		$acc  = kt_ma_access( (int) $s->id );
