@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Mitarbeiter-Checkliste Laden &amp; Vorführung</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{width:210mm;height:296mm;overflow:hidden;font-family:'Source Sans 3','Source Sans Pro','Segoe UI',Arial,sans-serif;color:#1c1c1c;display:flex;flex-direction:column}
+header{padding:12mm 14mm 6mm;display:flex;justify-content:space-between;align-items:center}
+header img{height:17mm}
+.week{font-size:11pt;color:#334155;text-align:right;line-height:2.4}
+.week span{display:inline-block;border-bottom:1px solid #4a4a4a;width:30mm}
+.band{background:#4a4a4a;color:#fff;padding:5mm 14mm;font-family:Tahoma,Arial,sans-serif}
+.band h1{font-size:21pt}
+.band p{font-size:10.5pt;color:#c9c9c9;margin-top:1mm}
+main{padding:2mm 14mm 0;flex:1}
+h2{font-family:Tahoma,Arial,sans-serif;font-size:14pt;color:#2b2b2b;margin:6mm 0 2.5mm;padding-left:3mm;border-left:3px solid #334155}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th,td{border:1px solid #d8d8d8;height:10mm;vertical-align:middle}
+th{background:#f0efec;font-family:Tahoma,Arial,sans-serif;font-size:11pt;color:#2b2b2b;height:9mm}
+th:first-child,td:first-child{text-align:left;padding:0 4mm;width:92mm;font-size:12.5pt}
+th:first-child{font-size:11pt}
+td:not(:first-child){text-align:center}
+td small{display:block;font-size:9.5pt;color:#666}
+.box{display:inline-block;width:5.5mm;height:5.5mm;border:1.5px solid #334155;border-radius:1mm;vertical-align:middle}
+.sign td{height:11mm;background:#fff}
+.sign td:first-child{color:#334155;font-weight:700;font-size:11pt}
+.fri th:last-child,.fri td:last-child{width:30mm;text-align:center;padding:0}
+.fri th:first-child,.fri td:first-child{width:auto}
+.notes{margin-top:6mm;background:#f5f5f5;border:1px solid #d8d8d8;border-radius:2mm;padding:3mm 4mm;height:22mm;font-size:10.5pt;color:#334155;font-weight:700}
+footer{background:#4a4a4a;color:#c9c9c9;font-size:9.5pt;padding:4mm 14mm;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<header>
+  <img src="../frost-flyer/logo.png" alt="JB Kaffeemaschinen Service &amp; Verkauf">
+  <div class="week">KW <span></span><br>vom <span></span></div>
+</header>
+<div class="band">
+  <h1>Mitarbeiter-Checkliste</h1>
+  <p>Laden &amp; Vorführung: Erledigtes abhaken und mit deinem Kürzel bestätigen</p>
+</div>
+<main>
+  <h2>Täglich</h2>
+  <table>
+    <tr><th>Aufgabe</th><th>Mo</th><th>Di</th><th>Mi</th><th>Do</th><th>Fr</th></tr>
+    <tr><td>Vorführgeräte pflegen</td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr><td>Geräte sauber halten</td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr><td>Wassertank voll?</td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr><td>Bohnen voll?</td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr><td>Trester leer?</td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr><td>Saugen <small>bei Bedarf</small></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td><td><i class="box"></i></td></tr>
+    <tr class="sign"><td>Kürzel</td><td></td><td></td><td></td><td></td><td></td></tr>
+  </table>
+
+  <h2>Jeden Freitag</h2>
+  <table class="fri">
+    <tr><th>Aufgabe</th><th>Erledigt</th></tr>
+    <tr><td>Geräte abstauben</td><td><i class="box"></i></td></tr>
+    <tr><td>Oberflächen abstauben</td><td><i class="box"></i></td></tr>
+    <tr><td>Saugen und nass wischen</td><td><i class="box"></i></td></tr>
+    <tr><td>Mülleimer und Gelben Sack leeren</td><td><i class="box"></i></td></tr>
+    <tr><td>Putzlappen ausschütteln und einpacken</td><td><i class="box"></i></td></tr>
+    <tr class="sign"><td>Kürzel</td><td></td></tr>
+  </table>
+
+  <div class="notes">Notizen</div>
+</main>
+<footer><span>JB Kaffeemaschinen Service &amp; Verkauf · Wallauer Str. 4 · Hofheim-Langenhain</span><span>kaffeetechniker.de</span></footer>
+</body>
+</html>
