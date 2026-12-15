@@ -1,9 +1,11 @@
-"""Baut das Instagram-Reel (1080x1920, MP4) aus reel.html. Aufruf: python build-reel.py"""
-import subprocess, pathlib, imageio_ffmpeg
+"""Baut das Instagram-Reel (1080x1920, MP4) aus reel.html. Aufruf: python build-reel.py [seite.html] [ausgabe.mp4]"""
+import subprocess, pathlib, sys, imageio_ffmpeg
 
 here = pathlib.Path(__file__).parent.resolve()
 edge = r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+page = sys.argv[1] if len(sys.argv) > 1 else 'reel.html'
+mp4 = sys.argv[2] if len(sys.argv) > 2 else 'stellenanzeige-reel.mp4'
 frames = here / 'frames'
 frames.mkdir(exist_ok=True)
 
@@ -19,7 +21,7 @@ for i, (h, d) in enumerate(seq):
     out = frames / f'{i:02d}.png'
     subprocess.run([edge, '--headless', '--disable-gpu', '--hide-scrollbars', '--window-size=1080,1920',
                     '--force-device-scale-factor=1', '--virtual-time-budget=4000',
-                    f'--screenshot={out}', (here / 'reel.html').as_uri() + '#' + h],
+                    f'--screenshot={out}', (here / page).as_uri() + '#' + h],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     files.append((out, d))
 
@@ -34,6 +36,6 @@ for i in range(1, len(files)):
     filt.append(f'{last}[{i}:v]xfade=transition=fade:duration={xf}:offset={t:.2f}{out}')
     last = out
 cmd += ['-filter_complex', ';'.join(filt), '-map', last, '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
-        '-crf', '18', '-r', '30', '-movflags', '+faststart', '-an', str(here / 'stellenanzeige-reel.mp4')]
+        '-crf', '18', '-r', '30', '-movflags', '+faststart', '-an', str(here / mp4)]
 subprocess.run(cmd, check=True)
-print('fertig', here / 'stellenanzeige-reel.mp4')
+print('fertig', here / mp4)
