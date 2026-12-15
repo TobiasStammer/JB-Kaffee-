@@ -30,7 +30,7 @@ add_filter( 'the_content', function ( $content ) {
 <div class="t">
 <span class="tag">Stellenanzeige</span>
 <h2>Wir suchen <span>DICH!</span><br>Servicetechniker (m/w/d)</h2>
-<p>Verstärkung für unser Werkstatt-Team in Hofheim-Langenhain: Kaffeevollautomaten und Siebträgermaschinen warten und reparieren. Mit Einarbeitung, Barista-Schulung und gutem Kaffee.</p>
+<p>Verstärkung für unser Werkstatt-Team in Hofheim-Langenhain: Kaffeevollautomaten und Siebträgermaschinen warten und reparieren. Mit Einarbeitung, kollegialem Betriebsklima und gutem Kaffee.</p>
 <div class="btns"><a class="b b1" href="/jobs/">Zur Stellenanzeige</a><a class="b b2" href="mailto:info@kaffeetechniker.de?subject=Bewerbung%20Servicetechniker">Jetzt bewerben</a></div>
 </div>
 </div>
