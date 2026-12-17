@@ -313,6 +313,7 @@ function kt_ze_api( $in ) {
 		$td    = kt_ze_today( $sid );
 		$sum   = 0;
 		$out   = array();
+		$miss  = array();
 		foreach ( $rows as $r ) {
 			$net   = $r['net'];
 			$pause = $r['pause'];
@@ -325,6 +326,10 @@ function kt_ze_api( $in ) {
 				$note  = $state !== 'out' ? 'läuft' : $note;
 			}
 			$sum  += $secs;
+			$is    = array_values( array_diff( $r['issues'], array( 'keine Buchung' ) ) );
+			if ( $is ) {
+				$miss[] = array( 'd' => $r['label'], 't' => implode( ', ', $is ) );
+			}
 			$out[] = array( 'd' => $r['label'], 'k' => $r['in'], 'g' => $r['out'], 'p' => $pause, 'n' => $net, 'h' => $note );
 		}
 		$y = (int) substr( $ym, 0, 4 );
@@ -334,6 +339,7 @@ function kt_ze_api( $in ) {
 			'monat'  => mysql2date( 'F Y', $ym . '-01' ),
 			'sum'    => kt_ze_hm( $sum ),
 			'rows'   => $out,
+			'miss'   => $miss,
 			'vac'    => array( 'anspruch' => (float) $st->vac_days, 'genommen' => kt_ze_vac_taken( $sid, $y ), 'angefragt' => kt_ze_vac_taken( $sid, $y, 'offen' ), 'jahr' => $y ),
 			'leaves' => kt_ze_my_leaves( $sid ),
 			'prev'   => $ym > $lower ? gmdate( 'Y-m', strtotime( $ym . '-01 12:00:00 UTC -1 month' ) ) : null,
@@ -805,6 +811,7 @@ input,select{width:100%;padding:14px;border:1px solid #c4c4c4;border-radius:8px;
 <h1 id="ov-h">&Uuml;bersicht</h1>
 <div class="row" style="margin:4px 0 8px;align-items:center"><button class="btn sec sm" id="ov-prev">&lsaquo;</button><div class="sub" id="ov-month" style="margin:0;min-width:240px"></div><button class="btn sec sm" id="ov-next">&rsaquo;</button></div>
 <div class="row" id="ov-sum" style="margin:6px 0"></div>
+<div id="ov-miss" class="warn" hidden style="margin:0 auto 10px"></div>
 <div class="card" style="max-height:36vh;overflow:auto;padding:6px 12px"><table class="ovt" id="ov-tab"></table></div>
 <div class="list" id="ov-leaves"></div>
 <div class="row"><button class="btn sec" id="ov-back">Zur&uuml;ck</button></div>
@@ -916,6 +923,7 @@ function showOv(ym){later(60000);
   $('ov-next').disabled=!r.next;$('ov-next').onclick=function(){if(r.next)showOv(r.next);};
   var s=$('ov-sum');s.innerHTML='';
   [['working','Gearbeitet: '+r.sum+' h'],['out','Urlaub '+r.vac.jahr+': '+r.vac.genommen+' von '+r.vac.anspruch+' Tagen bestätigt, Rest '+(r.vac.anspruch-r.vac.genommen)+(r.vac.angefragt?' (angefragt: '+r.vac.angefragt+')':'')]].forEach(function(c){var e=document.createElement('div');e.className='chip '+c[0];e.textContent=c[1];s.appendChild(e);});
+  var M=$('ov-miss');M.hidden=!r.miss.length;M.textContent=r.miss.length?'\u26A0 Es fehlen Eintr\u00e4ge: '+r.miss.map(function(x){return x.d+' '+x.t;}).join(' \u00b7 ')+'. Bitte beim Chef melden.':'';
   var t=$('ov-tab');t.innerHTML='<tr><th>Tag</th><th class="n">Kommen</th><th class="n">Gehen</th><th class="n">Pause</th><th class="n">Netto</th><th></th></tr>';
   r.rows.forEach(function(x){var tr=document.createElement('tr');[x.d,x.k,x.g,x.p,x.n,x.h].forEach(function(v,i){var td=document.createElement('td');td.textContent=v;if(i>=1&&i<=4)td.className='n';tr.appendChild(td);});t.appendChild(tr);});
   if(!r.rows.length){var e0=document.createElement('tr');e0.innerHTML='<td colspan="6">Keine Eintr\u00e4ge in diesem Monat.</td>';t.appendChild(e0);}
@@ -1230,6 +1238,35 @@ function kt_ze_days_apply( $sid, $ym, $t ) {
 	return '';
 }
 
+/* Hinweis oben im Backend: unvollstaendige Tage (Kommen/Gehen/Pause fehlt) der letzten 7 Tage, alle aktiven Mitarbeiter.
+ * "keine Buchung" zaehlt hier nicht (Teilzeit/frei), steht aber in der Monatstabelle. */
+function kt_ze_missing_notice() {
+	global $wpdb;
+	$today = current_time( 'Y-m-d' );
+	$from  = gmdate( 'Y-m-d', strtotime( $today . ' 12:00:00 UTC -7 days' ) );
+	$lines = array();
+	foreach ( (array) $wpdb->get_results( 'SELECT id,name FROM ' . kt_ze_t( 'staff' ) . ' WHERE active=1 ORDER BY name' ) as $st ) {
+		$items = array();
+		$first = '';
+		foreach ( array_unique( array( substr( $from, 0, 7 ), substr( $today, 0, 7 ) ) ) as $ym ) {
+			list( $rows ) = kt_ze_month_rows( (int) $st->id, $ym );
+			foreach ( $rows as $r ) {
+				$is = array_values( array_diff( $r['issues'], array( 'keine Buchung' ) ) );
+				if ( $is && $r['date'] >= $from && $r['date'] < $today ) {
+					$items[] = $r['label'] . ' ' . implode( ', ', $is );
+					$first   = $first ?: substr( $r['date'], 0, 7 );
+				}
+			}
+		}
+		if ( $items ) {
+			$lines[] = '<a href="' . esc_url( admin_url( 'admin.php?page=kt-ze&tab=monat&sid=' . (int) $st->id . '&ym=' . $first ) ) . '"><b>' . esc_html( $st->name ) . '</b></a>: ' . esc_html( implode( ' · ', $items ) );
+		}
+	}
+	if ( $lines ) {
+		echo '<div class="notice notice-warning"><p><b>⚠ Fehlende Einträge in den letzten 7 Tagen</b> (Name anklicken, dann Zeiten ergänzen)</p><ul style="margin:0 0 10px 18px;list-style:disc"><li>' . implode( '</li><li>', $lines ) . '</li></ul></div>';
+	}
+}
+
 /* Auswertung eines Monats fuer einen Mitarbeiter */
 function kt_ze_month( $sid, $ym ) {
 	global $wpdb;
@@ -1300,12 +1337,36 @@ function kt_ze_month_rows( $sid, $ym ) {
 		$note = array();
 		if ( isset( $hol[ $d ] ) ) { $note[] = $hol[ $d ]; }
 		if ( isset( $leaves[ $d ] ) ) { $note[] = $leaves[ $d ]; }
-		if ( $x && $x['open'] ) { $note[] = 'Gehen fehlt'; }
 		if ( $x && $x['edited'] ) { $note[] = 'korrigiert'; }
 		$weekend = (int) gmdate( 'N', $ts ) > 5;
 		if ( ! $x && ! $note && $weekend ) {
 			continue;
 		}
+		$today  = current_time( 'Y-m-d' );
+		$issues = array();
+		if ( $x && $d < $today ) {
+			$cnt = array( 'kommen' => 0, 'pause_start' => 0, 'pause_ende' => 0, 'gehen' => 0 );
+			foreach ( $x['list'] as $e ) {
+				if ( isset( $cnt[ $e->type ] ) ) {
+					$cnt[ $e->type ]++;
+				}
+			}
+			if ( $cnt['kommen'] === 0 ) {
+				$issues[] = 'Kommen fehlt';
+			} elseif ( $cnt['gehen'] < $cnt['kommen'] ) {
+				$issues[] = 'Gehen fehlt';
+			}
+			if ( $cnt['pause_start'] > $cnt['pause_ende'] ) {
+				$issues[] = 'Pause-Ende fehlt';
+			} elseif ( $cnt['pause_ende'] > $cnt['pause_start'] ) {
+				$issues[] = 'Pause-Beginn fehlt';
+			}
+		}
+		$is_missing = ! $x && ! $note && ! $weekend && $d < $today;
+		if ( $is_missing ) {
+			$issues[] = 'keine Buchung';
+		}
+		$note = array_merge( $note, $issues );
 		$rows[] = array(
 			'date'   => $d,
 			'label'  => $wd[ (int) gmdate( 'N', $ts ) ] . ' ' . gmdate( 'd.m.', $ts ),
@@ -1315,7 +1376,8 @@ function kt_ze_month_rows( $sid, $ym ) {
 			'net'    => $x ? kt_ze_hm( $x['net'] ) : '',
 			'netsec' => $x ? $x['net'] : 0,
 			'note'   => implode( ', ', $note ),
-			'missing' => ! $x && ! $note && ! $weekend && $d < current_time( 'Y-m-d' ),
+			'missing' => $is_missing,
+			'issues'  => $issues,
 		);
 	}
 	return array( $rows, $data );
@@ -1370,6 +1432,7 @@ function kt_ze_admin_page() {
 	if ( isset( $_GET['m'], $msgs[ $_GET['m'] ] ) ) {
 		echo '<div class="notice notice-' . ( $msgs[ $_GET['m'] ][0] === 'updated' ? 'success' : 'error' ) . ' is-dismissible"><p>' . esc_html( $msgs[ $_GET['m'] ][1] ) . '</p></div>';
 	}
+	kt_ze_missing_notice();
 	echo '<h2 class="nav-tab-wrapper">';
 	foreach ( $tabs as $k => $l ) {
 		echo '<a class="nav-tab' . ( $k === $tab ? ' nav-tab-active' : '' ) . '" href="' . esc_url( admin_url( 'admin.php?page=kt-ze&tab=' . $k ) ) . '">' . $l . '</a>';
@@ -1410,6 +1473,15 @@ function kt_ze_tab_month( $staff ) {
 	}
 	list( $rows, $data ) = kt_ze_month_rows( $sid, $ym );
 	$sum = 0;
+	$bl = array();
+	foreach ( $rows as $r ) {
+		if ( $r['issues'] ) {
+			$bl[] = $r['label'] . ' ' . implode( ', ', $r['issues'] );
+		}
+	}
+	if ( $bl ) {
+		echo '<div class="notice notice-warning inline"><p><b>⚠ Es fehlen Einträge (' . count( $bl ) . ( count( $bl ) === 1 ? ' Tag' : ' Tage' ) . '):</b> ' . esc_html( implode( ' · ', $bl ) ) . '. Die roten Felder unten ergänzen und speichern.</p></div>';
+	}
 	echo '<form method="post">' . kt_ze_hidden( 'days_save', array( 'tab' => 'monat', 'ym' => $ym, 'sid' => $sid, 'staff' => $sid ) );
 	echo '<p style="margin:6px 0"><button class="button button-primary">Änderungen speichern</button> <span style="color:#666">Uhrzeiten direkt in der Tabelle ändern oder eintragen. Feld leeren = Buchung löschen. Geänderte Zeilen werden als „korrigiert“ markiert.</span></p>';
 	echo '<table class="widefat striped" style="max-width:1150px"><thead><tr><th>Tag</th><th>Kommen</th><th>Pause von</th><th>Pause bis</th><th>Gehen</th><th>Pause</th><th>Netto</th><th>Hinweis</th></tr></thead><tbody>';
@@ -1433,13 +1505,28 @@ function kt_ze_tab_month( $staff ) {
 				$multi = true;
 			}
 		}
-		$cell = function ( $type, $v ) use ( $r ) {
-			return '<td><input type="time" class="kt-din" name="t[' . esc_attr( $r['date'] ) . '][' . $type . ']" value="' . esc_attr( $v ) . '" style="width:100px"></td>';
+		$bad = array();
+		foreach ( $r['issues'] as $iss ) {
+			if ( in_array( $iss, array( 'Kommen fehlt', 'keine Buchung' ), true ) ) {
+				$bad['kommen'] = 1;
+			}
+			if ( in_array( $iss, array( 'Gehen fehlt', 'keine Buchung' ), true ) ) {
+				$bad['gehen'] = 1;
+			}
+			if ( $iss === 'Pause-Ende fehlt' ) {
+				$bad['pause_ende'] = 1;
+			}
+			if ( $iss === 'Pause-Beginn fehlt' ) {
+				$bad['pause_start'] = 1;
+			}
+		}
+		$cell = function ( $type, $v ) use ( $r, $bad ) {
+			return '<td><input type="time" class="kt-din" name="t[' . esc_attr( $r['date'] ) . '][' . $type . ']" value="' . esc_attr( $v ) . '" style="width:100px' . ( isset( $bad[ $type ] ) ? ';border-color:#d63638;box-shadow:0 0 0 1px #d63638' : '' ) . '"></td>';
 		};
 		$hint = trim( ( $r['note'] ?: ( $r['missing'] ? 'keine Buchung' : '' ) ) . ( $multi ? ' · mehrere Buchungen: weitere unten bearbeiten' : '' ) );
-		echo '<tr' . ( $r['missing'] ? ' style="background:#fff7e0"' : '' ) . '><td>' . esc_html( $r['label'] ) . '</td>'
+		echo '<tr' . ( $r['issues'] ? ' style="background:#fff7e0"' : '' ) . '><td>' . esc_html( $r['label'] ) . '</td>'
 			. $cell( 'kommen', $val( 'kommen' ) ) . $cell( 'pause_start', $val( 'pause_start' ) ) . $cell( 'pause_ende', $val( 'pause_ende' ) ) . $cell( 'gehen', $val( 'gehen', true ) )
-			. '<td>' . esc_html( $r['pause'] ) . '</td><td><b>' . esc_html( $r['net'] ) . '</b></td><td>' . esc_html( $hint ) . '</td></tr>';
+			. '<td>' . esc_html( $r['pause'] ) . '</td><td><b>' . esc_html( $r['net'] ) . '</b></td><td>' . ( $r['issues'] ? '<b style="color:#b32d2e">⚠ ' . esc_html( $hint ) . '</b>' : esc_html( $hint ) ) . '</td></tr>';
 	}
 	echo '<tr><td colspan="6"><b>Summe</b></td><td><b>' . esc_html( kt_ze_hm( $sum ) ) . ' h</b></td><td>' . esc_html( str_replace( '.', ',', (string) round( $sum / 3600, 2 ) ) ) . ' Std.</td></tr></tbody></table>';
 	echo '<p style="margin:8px 0"><button class="button button-primary">Änderungen speichern</button></p></form>';
