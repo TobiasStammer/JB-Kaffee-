@@ -1942,6 +1942,10 @@ def eingang_einlesen():
                 brutto, satz = b, finde_ausgang_satz(text)
                 if ist_storno(text):  # Stornorechnung: Betrag negativ, gleiche Nummer wie die Rechnung
                     brutto, hinweis = -abs(brutto), " | Stornorechnung"
+                eb = ebay_abrechnung(text)
+                if eb:  # Abrechnungsbericht: Schlussbetrag = Auszahlung aufs Konto, gehoert in den Berichtsmonat
+                    satz, hinweis = 0.0, " | eBay-Abrechnung (Schlussbetrag)"
+                    datum = eb["bis"] or datum
         elif art == BESTELLUEBERSICHT:  # Shop-Bestelluebersicht: Kunde, Brutto, Gebuehr
             bs = lese_bestelluebersicht(text)
             if bs and bs["brutto"]:
@@ -1953,6 +1957,9 @@ def eingang_einlesen():
                 brutto, satz, hinweis = abs(b), sz, " | Betrag automatisch gelesen - bitte pruefen"
         anzeige = lief or art
         nr_beleg = "" if art in ("Primanota", LAVIS) else finde_nummer(text)
+        eb_nr = ebay_abrechnung(text) if art == "Rechnungsausgang eBay" else None
+        if eb_nr and eb_nr["bis"]:
+            nr_beleg = f"eBay-{eb_nr['bis'][:7]}"
         if art == BESTELLUEBERSICHT:
             bs = lese_bestelluebersicht(text)
             if bs:
@@ -2215,12 +2222,36 @@ def kasse_zahl(t):
     return (-1 if neg else 1) * int(ziffern) / 100
 
 
+def ebay_abrechnung(text):
+    """eBay-Abrechnungsbericht: dict(schluss, bis) oder None. Der Schlussbetrag ist der Betrag, der auf dem Konto gutgeschrieben
+    wird (der Anfangsbetrag ist der Rest des Vormonats und wurde schon ausgezahlt)."""
+    if "Abrechnungsbericht" not in text:
+        return None
+    m = re.search(r"Schlussbetrag[^\n]*\n\s*(-?)\s*€\s*(-?)\s*(\d[\d.]*,\d{2})", text)
+    if not m:
+        return None
+    wert = _betrag_de(m.group(3))
+    if wert is None:
+        return None
+    z = re.search(r"Zeitraum:[^\n]*?-\s*(\d{1,2})[./](\d{1,2})[./](\d{2,4})", text)
+    bis = ""
+    if z:
+        a, b, j = int(z.group(1)), int(z.group(2)), int(z.group(3))
+        j += 2000 if j < 100 else 0
+        tag, mon = (a, b) if "." in z.group(0) else (b, a)  # '30.11.26' (deutsch) oder '10/31/26' (US)
+        bis = f"{j:04d}-{mon:02d}-{tag:02d}"
+    return dict(schluss=-wert if (m.group(1) or m.group(2)) else wert, bis=bis)
+
+
 def ist_storno(text):
     """Stornorechnung: gleiche Rechnungsnummer wie das Original, nur die Ueberschrift ist 'STORNORECHNUNG'."""
     return bool(re.search(r"STORNO\s?RECHNUNG", text[:3000], re.I))
 
 
 def finde_endsumme(text):
+    eb = ebay_abrechnung(text)
+    if eb:
+        return eb["schluss"]
     m = re.search(r"Endsumme(?:\s*\([^)\n]*\))?:?\s*(-?\d[\d.]*)(?!\d)", text)  # Eurozeichen fehlt oder kommt als \x80
     if m:
         return kasse_zahl(m.group(1))
@@ -2950,6 +2981,9 @@ def bank_zahlungen():
                 if abs(a["summe"] - b["betrag"]) <= 0.011 and a["positionen"]:
                     treffer = list(a["positionen"])
                     break
+        if not treffer and b["betrag"] > 0 and "ebay" in nt:  # eBay-Auszahlung = Schlussbetrag eines Abrechnungsberichts
+            treffer += [(nr, abs(br)) for nr, br in ausg.items() if nr.startswith("eBay-") and abs(abs(br) - b["betrag"]) <= 0.011
+                        and nr not in zahlen_gesamt][:1]
         if not treffer and b["betrag"] > 0 and "wertgarantie" in _norm(text) and "provision" not in text.lower():
             # Sammelzahlung ohne Rechnungsnummer ('RENR -') und ohne Schadenabrechnung: noch nicht bezahlte Kundenrechnungen suchen,
             # deren Summe genau dem Betrag entspricht (1-3 Rechnungen, nur wenn die Kombination eindeutig ist)
