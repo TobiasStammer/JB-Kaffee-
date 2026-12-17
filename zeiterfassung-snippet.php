@@ -1128,6 +1128,12 @@ add_action( 'admin_init', function () {
 			$wpdb->insert( kt_ze_t( 'staff' ), $d );
 			delete_option( 'kt_ze_unknown' );
 		}
+	} elseif ( $act === 'days_save' ) {
+		// Zeiten direkt in der Monatstabelle (Logik in kt_ze_days_apply)
+		$sid = (int) ( $_POST['staff'] ?? 0 );
+		$ym  = preg_match( '/^\d{4}-\d{2}$/', (string) ( $_POST['ym'] ?? '' ) ) ? (string) $_POST['ym'] : '';
+		$t   = isset( $_POST['t'] ) && is_array( $_POST['t'] ) ? wp_unslash( $_POST['t'] ) : array();
+		$m   = ( $sid && $ym ) ? ( kt_ze_days_apply( $sid, $ym, $t ) ?: 'ok' ) : 'bad';
 	} elseif ( $act === 'log_save' ) {
 		$id = (int) ( $_POST['id'] ?? 0 );
 		$ts = kt_ze_dt( $_POST['ts'] ?? '' );
@@ -1169,6 +1175,60 @@ add_action( 'admin_init', function () {
 	wp_safe_redirect( add_query_arg( array_merge( array( 'page' => 'kt-ze', 'tab' => $tab, 'm' => $m ), $args ), admin_url( 'admin.php' ) ) );
 	exit;
 } );
+
+/* Zeiten aus der Monatstabelle uebernehmen: pro Tag erste Kommen-, erste Pause-von/bis-, letzte Gehen-Buchung setzen, anlegen oder (leer) loeschen.
+ * Gibt '' bei Erfolg oder einen Fehlercode (badtime, badorder) zurueck; bei Fehler wird nichts geaendert. */
+function kt_ze_days_apply( $sid, $ym, $t ) {
+	global $wpdb;
+	$types = array( 'kommen' => false, 'pause_start' => false, 'pause_ende' => false, 'gehen' => true );
+	$plan  = array();
+	foreach ( $t as $date => $vals ) {
+		if ( ! preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $date ) || strpos( $date, $ym ) !== 0 || ! is_array( $vals ) ) {
+			continue;
+		}
+		$by = array();
+		foreach ( (array) $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . kt_ze_t( 'log' ) . ' WHERE staff_id=%d AND ts BETWEEN %s AND %s ORDER BY ts,id', $sid, "$date 00:00:00", "$date 23:59:59" ) ) as $r ) {
+			$by[ $r->type ][] = $r;
+		}
+		$final = array();
+		$day   = array();
+		foreach ( $types as $type => $useLast ) {
+			$val = trim( (string) ( $vals[ $type ] ?? '' ) );
+			if ( $val !== '' && ! preg_match( '/^([01]\d|2[0-3]):[0-5]\d$/', $val ) ) {
+				return 'badtime';
+			}
+			$cur            = $by[ $type ] ?? array();
+			$e              = $cur ? ( $useLast ? end( $cur ) : reset( $cur ) ) : null;
+			$final[ $type ] = $val;
+			if ( $val !== ( $e ? substr( $e->ts, 11, 5 ) : '' ) ) {
+				$day[] = array( $date, $type, $val, $e );
+			}
+		}
+		$prev = '';
+		foreach ( array( 'kommen', 'pause_start', 'pause_ende', 'gehen' ) as $ty ) {
+			if ( $final[ $ty ] !== '' ) {
+				if ( $prev !== '' && $final[ $ty ] < $prev ) {
+					return 'badorder';
+				}
+				$prev = $final[ $ty ];
+			}
+		}
+		$plan = array_merge( $plan, $day );
+	}
+	foreach ( $plan as $pl ) {
+		list( $date, $type, $val, $e ) = $pl;
+		if ( $val === '' ) {
+			if ( $e ) {
+				$wpdb->delete( kt_ze_t( 'log' ), array( 'id' => $e->id ) );
+			}
+		} elseif ( $e ) {
+			$wpdb->update( kt_ze_t( 'log' ), array( 'ts' => "$date $val:00", 'edited' => 1 ), array( 'id' => $e->id ) );
+		} else {
+			$wpdb->insert( kt_ze_t( 'log' ), array( 'staff_id' => $sid, 'type' => $type, 'ts' => "$date $val:00", 'edited' => 1, 'via_pin' => 0 ) );
+		}
+	}
+	return '';
+}
 
 /* Auswertung eines Monats fuer einen Mitarbeiter */
 function kt_ze_month( $sid, $ym ) {
@@ -1305,7 +1365,7 @@ function kt_ze_admin_page() {
 	$tab   = sanitize_key( $_GET['tab'] ?? 'monat' );
 	$tabs  = array( 'monat' => 'Monat &amp; Buchungen', 'kalender' => 'Kalender', 'mitarbeiter' => 'Mitarbeiter &amp; Karten', 'urlaub' => 'Urlaub' );
 	$staff = $wpdb->get_results( 'SELECT * FROM ' . kt_ze_t( 'staff' ) . ' ORDER BY active DESC,name' );
-	$msgs  = array( 'ok' => array( 'updated', 'Gespeichert.' ), 'dupe' => array( 'error', 'Diese Karte ist schon einem anderen aktiven Mitarbeiter zugeordnet.' ), 'noname' => array( 'error', 'Bitte einen Namen eingeben.' ), 'pinbad' => array( 'error', 'Der Code muss aus 4 bis 6 Ziffern bestehen.' ), 'pindupe' => array( 'error', 'Diesen Code hat schon ein anderer Mitarbeiter.' ), 'bad' => array( 'error', 'Eingabe unvollständig oder ungültig.' ) );
+	$msgs  = array( 'ok' => array( 'updated', 'Gespeichert.' ), 'dupe' => array( 'error', 'Diese Karte ist schon einem anderen aktiven Mitarbeiter zugeordnet.' ), 'noname' => array( 'error', 'Bitte einen Namen eingeben.' ), 'badtime' => array( 'error', 'Eine Uhrzeit ist ungültig (Format HH:MM). Nichts gespeichert.' ), 'badorder' => array( 'error', 'Die Reihenfolge stimmt an einem Tag nicht (Kommen vor Pause vor Gehen). Nichts gespeichert.' ), 'pinbad' => array( 'error', 'Der Code muss aus 4 bis 6 Ziffern bestehen.' ), 'pindupe' => array( 'error', 'Diesen Code hat schon ein anderer Mitarbeiter.' ), 'bad' => array( 'error', 'Eingabe unvollständig oder ungültig.' ) );
 	echo '<div class="wrap"><h1>Zeiterfassung</h1>';
 	if ( isset( $_GET['m'], $msgs[ $_GET['m'] ] ) ) {
 		echo '<div class="notice notice-' . ( $msgs[ $_GET['m'] ][0] === 'updated' ? 'success' : 'error' ) . ' is-dismissible"><p>' . esc_html( $msgs[ $_GET['m'] ][1] ) . '</p></div>';
@@ -1350,12 +1410,40 @@ function kt_ze_tab_month( $staff ) {
 	}
 	list( $rows, $data ) = kt_ze_month_rows( $sid, $ym );
 	$sum = 0;
-	echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>Tag</th><th>Kommen</th><th>Gehen</th><th>Pause</th><th>Netto</th><th>Hinweis</th></tr></thead><tbody>';
+	echo '<form method="post">' . kt_ze_hidden( 'days_save', array( 'tab' => 'monat', 'ym' => $ym, 'sid' => $sid, 'staff' => $sid ) );
+	echo '<p style="margin:6px 0"><button class="button button-primary">Änderungen speichern</button> <span style="color:#666">Uhrzeiten direkt in der Tabelle ändern oder eintragen. Feld leeren = Buchung löschen. Geänderte Zeilen werden als „korrigiert“ markiert.</span></p>';
+	echo '<table class="widefat striped" style="max-width:1150px"><thead><tr><th>Tag</th><th>Kommen</th><th>Pause von</th><th>Pause bis</th><th>Gehen</th><th>Pause</th><th>Netto</th><th>Hinweis</th></tr></thead><tbody>';
 	foreach ( $rows as $r ) {
-		$sum += $r['netsec'];
-		echo '<tr' . ( $r['missing'] ? ' style="background:#fff7e0"' : '' ) . '><td>' . esc_html( $r['label'] ) . '</td><td>' . esc_html( $r['in'] ) . '</td><td>' . esc_html( $r['out'] ) . '</td><td>' . esc_html( $r['pause'] ) . '</td><td><b>' . esc_html( $r['net'] ) . '</b></td><td>' . esc_html( $r['note'] ?: ( $r['missing'] ? 'keine Buchung' : '' ) ) . '</td></tr>';
+		$sum  += $r['netsec'];
+		$by    = array();
+		foreach ( ( $data[ $r['date'] ]['list'] ?? array() ) as $e ) {
+			$by[ $e->type ][] = $e;
+		}
+		$val = function ( $type, $last = false ) use ( $by ) {
+			$a = $by[ $type ] ?? array();
+			if ( ! $a ) {
+				return '';
+			}
+			$e = $last ? end( $a ) : reset( $a );
+			return substr( $e->ts, 11, 5 );
+		};
+		$multi = false;
+		foreach ( $by as $list ) {
+			if ( count( $list ) > 1 ) {
+				$multi = true;
+			}
+		}
+		$cell = function ( $type, $v ) use ( $r ) {
+			return '<td><input type="time" class="kt-din" name="t[' . esc_attr( $r['date'] ) . '][' . $type . ']" value="' . esc_attr( $v ) . '" style="width:100px"></td>';
+		};
+		$hint = trim( ( $r['note'] ?: ( $r['missing'] ? 'keine Buchung' : '' ) ) . ( $multi ? ' · mehrere Buchungen: weitere unten bearbeiten' : '' ) );
+		echo '<tr' . ( $r['missing'] ? ' style="background:#fff7e0"' : '' ) . '><td>' . esc_html( $r['label'] ) . '</td>'
+			. $cell( 'kommen', $val( 'kommen' ) ) . $cell( 'pause_start', $val( 'pause_start' ) ) . $cell( 'pause_ende', $val( 'pause_ende' ) ) . $cell( 'gehen', $val( 'gehen', true ) )
+			. '<td>' . esc_html( $r['pause'] ) . '</td><td><b>' . esc_html( $r['net'] ) . '</b></td><td>' . esc_html( $hint ) . '</td></tr>';
 	}
-	echo '<tr><td colspan="4"><b>Summe</b></td><td><b>' . esc_html( kt_ze_hm( $sum ) ) . ' h</b></td><td>' . esc_html( str_replace( '.', ',', (string) round( $sum / 3600, 2 ) ) ) . ' Std.</td></tr></tbody></table>';
+	echo '<tr><td colspan="6"><b>Summe</b></td><td><b>' . esc_html( kt_ze_hm( $sum ) ) . ' h</b></td><td>' . esc_html( str_replace( '.', ',', (string) round( $sum / 3600, 2 ) ) ) . ' Std.</td></tr></tbody></table>';
+	echo '<p style="margin:8px 0"><button class="button button-primary">Änderungen speichern</button></p></form>';
+	echo '<script>document.querySelectorAll(".kt-din").forEach(function(i){i.addEventListener("input",function(){i.closest("tr").style.background="#fff3cd";});});</script>';
 
 	echo '<h2 style="margin-top:28px">Einzelbuchungen bearbeiten</h2><table class="widefat" style="max-width:900px"><thead><tr><th>Zeitpunkt</th><th>Art</th><th></th></tr></thead><tbody>';
 	$hidden = array( 'tab' => 'monat', 'ym' => $ym, 'sid' => $sid );
