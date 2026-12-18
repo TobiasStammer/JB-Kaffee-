@@ -1,0 +1,42 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:600px;height:810px}
+body{font-family:Verdana,Tahoma,sans-serif;color:#2a2a2a;background:#fff;position:relative;overflow:hidden}
+.logo{position:absolute;top:26px;left:0;right:0;text-align:center}.logo img{width:300px}
+.bar{position:absolute;top:100px;left:0;right:0;height:46px;background:#4a4a4a;color:#fff;font-weight:700;font-size:18px;text-align:center;line-height:46px;letter-spacing:1px}
+.main{position:absolute;top:146px;left:0;right:0;height:514px;background:#f1f2f7;overflow:hidden}
+.snow i{position:absolute;background:#fff;border-radius:50%}
+h1{position:absolute;top:16px;left:0;right:0;text-align:center;font-size:40px;line-height:1.1;color:#334155}
+.photo{position:absolute;left:36px;top:150px;width:300px;height:328px;border-radius:6px;background:url(jura.jpg) center/cover;border-top:6px solid #334155}
+.hat{position:absolute;left:58px;top:-2px;width:190px}
+.bubble{position:absolute;left:350px;top:190px;width:222px;background:#fff;border:3px solid #334155;border-radius:18px;padding:16px 16px;font-size:17px;line-height:1.4;font-weight:700;color:#2a2a2a}
+.bubble:before{content:"";position:absolute;left:-22px;top:70px;border:11px solid transparent;border-right:20px solid #334155}
+.bubble:after{content:"";position:absolute;left:-16px;top:73px;border:8px solid transparent;border-right:15px solid #fff}
+.bubble small{display:block;margin-top:8px;font-weight:400;font-size:13px;color:#555}
+.cap{position:absolute;left:350px;top:400px;width:222px;font-size:13px;color:#555;line-height:1.4}
+.msg{position:absolute;top:678px;left:0;right:0;text-align:center;font-size:15px;line-height:1.55;color:#444;padding:0 40px}
+.msg b{color:#2a2a2a}
+.foot{position:absolute;bottom:0;left:0;right:0;height:46px;background:#334155;color:#fff;text-align:center;font-size:14px;line-height:46px}
+</style></head><body>
+<div class="logo"><img src="logo.png"></div>
+<div class="bar">FROHE WEIHNACHTEN</div>
+<div class="main">
+ <div class="snow" id="s"></div>
+ <h1>Ho, ho, hol dir<br>einen Kaffee!</h1>
+ <div class="photo"></div>
+ <svg class="hat" viewBox="0 0 190 130" style="left:62px;top:112px;width:150px;transform:rotate(-6deg);position:absolute">
+  <path d="M18 112 C30 40 78 8 138 22 C150 26 156 40 150 60 C148 80 150 98 158 112 Z" fill="#c8102e"/>
+  <path d="M138 22 C158 22 172 40 170 58" fill="none" stroke="#c8102e" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="172" cy="62" r="17" fill="#fff"/>
+  <rect x="8" y="98" width="164" height="30" rx="15" fill="#fff"/>
+ </svg>
+ <div class="bubble">Ho, ho, hol bitte Wasser nach – so ein Fest macht durstig!<small>Ihr Vollautomat</small></div>
+ <div class="cap">Echter JURA aus unserem Laden in Langenhain – Mütze nur zur Feier des Tages.</div>
+</div>
+<div class="msg"><b>Wir wünschen Ihnen frohe Weihnachten,</b><br>erholsame Feiertage und einen guten Start ins neue Jahr. Danke für Ihr Vertrauen!</div>
+<div class="foot">Ihr JB Kaffeemaschinen-Team · www.kaffeetechniker.de</div>
+<script>
+var s=document.getElementById('s'),h='';
+for(var i=0;i<46;i++){var z=3+Math.random()*6;h+='<i style="left:'+(Math.random()*600)+'px;top:'+(Math.random()*514)+'px;width:'+z+'px;height:'+z+'px;opacity:'+(.6+Math.random()*.4)+'"></i>'}
+s.innerHTML=h;
+</script></body></html>
