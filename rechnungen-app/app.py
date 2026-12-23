@@ -3504,13 +3504,14 @@ MONAT = """
 kannst du hier aus den PDFs neu lesen lassen.</small> <button class=sek>Rechnungsdaten prüfen</button></form>
 <form method=post action="{{url_for('paket')}}" class=card>
 <h2>Monatspaket für Unternehmen online</h2><input type=hidden name=m value="{{m}}">
-<p>Legt für {{m}} <b>drei Ordner</b> an, passend zu den Belegtypen in DATEV „Upload online“. Darin liegen die
+<p>Legt für {{m}} <b>vier Ordner</b> an, passend zu den Belegtypen in DATEV „Upload online“. Darin liegen die
 <b>einzelnen PDFs</b> mit dem Dateinamen wie hochgeladen (E-Rechnungen mit XML-Anhang unverändert):</p>
 <ul style="margin:0 0 10px 18px"><li><code>1_Rechnungseingang</code> &ndash; Rechnungseingänge, JURA-Lastschriftavis</li>
 <li><code>2_Rechnungsausgang</code> &ndash; Service, Verkauf, eBay, WERTGARANTIE-Gutschrift</li>
-<li><code>3_Sonstige</code> &ndash; WERTGARANTIE-Schadenabrechnung</li></ul>
-<p>Jeden Ordner lädst du einmal in den passenden Belegtyp hoch. Kassenbericht mit Primanota und Rechnungsausgangsliste
-müssen laut Steuerbüro <b>nicht mehr</b> hochgeladen werden; die App liest sie weiter für den Abgleich ein.</p>
+<li><code>3_Kassenbuch</code> &ndash; Kassenbuch, je Kassentag ein PDF</li>
+<li><code>4_Sonstige</code> &ndash; WERTGARANTIE-Schadenabrechnung</li></ul>
+<p>Jeden Ordner lädst du einmal in den passenden Belegtyp hoch. Kassenjournal, Primanota und Rechnungsausgangsliste
+müssen laut Steuerbüro <b>nicht</b> hochgeladen werden; die App liest sie weiter für den Abgleich ein.</p>
 <button>Monatspaket erstellen &amp; Ordner öffnen</button></form>
 <form class=card style="background:none;padding:0"><small>Pro Datei entsteht ein Beleg mit Datum = Monatsende. Rechnungseingänge mit Beträgen besser über „+ Neue Rechnung“ erfassen.</small>
 </form>"""
@@ -3622,10 +3623,48 @@ def daten_pruefen():
 PAKET_ORDNER = (  # DATEV Unternehmen online / Upload online: vier Belegtypen = vier Ordner, je Ordner einmal hochladen
     ("1_Rechnungseingang", (EINGANG, LAVIS)),
     ("2_Rechnungsausgang", ("Rechnungsausgang Service", "Rechnungsausgang Verkauf", "Rechnungsausgang eBay", WG_GUTSCHRIFT)),
-    ("3_Sonstige", (WG_AVIS,)),
+    ("4_Sonstige", (WG_AVIS,)),
 )
-# Kassenbericht mit Primanota und Rechnungsausgangsliste muessen laut Steuerbuero nicht mehr hochgeladen werden: sie bleiben in der
-# App (Zahlungsabgleich, Fehlende-Rechnungen-Pruefung), kommen aber nicht mehr ins Monatspaket.
+# Ins Paket kommt das Kassenbuch je Tag (Ordner 3_Kassenbuch). Kassenjournal, Primanota und Rechnungsausgangsliste muessen laut
+# Steuerbuero nicht mehr hochgeladen werden: sie bleiben in der App (Zahlungsabgleich, Fehlende-Rechnungen-Pruefung).
+
+
+def kassenbuch_je_tag(m):
+    """{Datum: (Dokument-ID, Datei, [Seiten])} fuer den Monat: nur die KASSENBUCH-Seiten, auch wenn ein PDF mehrere Tage
+    enthaelt (Sa + Mo). Bei mehreren Ausdrucken desselben Tages zaehlt der zuletzt eingelesene."""
+    tage = {}
+    for r in db().execute("SELECT id, datei FROM rechnungen WHERE belegart='Kassenbuch' AND datei IS NOT NULL ORDER BY id").fetchall():
+        pfad = BELEGE / r["datei"]
+        if not pfad.exists() or pfad.suffix.lower() != ".pdf":
+            continue
+        eigene, datum = {}, None
+        for i, text in enumerate(_seiten_texte(pfad)):
+            if "KASSENJOURNAL" in text:
+                datum = None
+                continue
+            d = re.search(r"Datum:?\s*(\d{2})\.(\d{2})\.(\d{4})", text)
+            if "KASSENBUCH" in text and d:
+                datum = f"{d.group(3)}-{d.group(2)}-{d.group(1)}"
+            if datum:  # Folgeseiten ohne eigenes Datum gehoeren zum selben Tag
+                eigene.setdefault(datum, []).append(i)
+        for tag, seiten in eigene.items():
+            if tag[:7] == m:
+                tage[tag] = (r["id"], pfad, seiten)
+    return dict(sorted(tage.items()))
+
+
+def kassenbuch_exportieren(m, ordner):
+    """Schreibt je Kassentag ein PDF 'Kassenbuch_JJJJ-MM-TT.pdf'. Gibt ({Datum: ...}) zurueck."""
+    import pymupdf
+    tage = kassenbuch_je_tag(m)
+    if tage:
+        ordner.mkdir(exist_ok=True)
+    for tag, (_, pfad, seiten) in tage.items():
+        with pymupdf.open(pfad) as quelle, pymupdf.open() as neu:
+            for i in seiten:
+                neu.insert_pdf(quelle, from_page=i, to_page=i)
+            neu.save(str(ordner / f"Kassenbuch_{tag}.pdf"), garbage=3, deflate=True)
+    return tage
 
 
 @app.route("/monat/paket", methods=["POST"])
@@ -3690,6 +3729,12 @@ def paket():
                 db().execute("UPDATE rechnungen SET status='an DATEV gesendet', gesendet=? WHERE id=?", (jetzt, b["id"]))
                 rows.append(b)
         fertig.append(f"{ordnername} ({len(rows)} PDFs)")
+    tage = kassenbuch_exportieren(m, ziel / "3_Kassenbuch")
+    if tage:
+        for doc_id, _, _ in tage.values():
+            db().execute("UPDATE rechnungen SET status='an DATEV gesendet', gesendet=? WHERE id=?", (jetzt, doc_id))
+        fertig.append(f"3_Kassenbuch ({len(tage)} Tage)")
+        fertig.sort()
     db().commit()
     unklar = db().execute("SELECT COUNT(*) FROM rechnungen WHERE substr(datum,1,7)=? AND belegart=?", (m, UNKLAR)).fetchone()[0]
     if unklar:
