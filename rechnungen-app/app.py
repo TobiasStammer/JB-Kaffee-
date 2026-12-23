@@ -3250,7 +3250,7 @@ BANK = """
 <table><tr><th>Datum</th><th>Lieferant</th><th>Rg.-Nr.</th><th class=r>Brutto</th><th>Zahlung</th><th>Bezahlt am</th><th>Bankbuchung</th><th></th></tr>
 {% for r in liste %}<tr><td>{{r.datum}}</td><td>{{r.lieferant}}</td><td>{{r.rechnungsnr}}</td>
 <td class=r>{% if r.brutto %}{{'%.2f'|format(r.brutto)|replace('.',',')}}{% else %}<span style="color:#b45309">Betrag fehlt</span>{% endif %}</td>
-<td class="z-{{r.zahlung or 'offen'}}">{{r.zahlung or 'offen'}}</td>
+<td class="z-{{r.zahlung or 'offen'}}">{{r.zahlung or 'offen'}}{% if r.rechnungsnr in vorgemerkt %}<br><small style="color:#6b7280;font-weight:400">&#9719; vorgemerkt {{vorgemerkt[r.rechnungsnr]}}</small>{% endif %}</td>
 <td>{% if r.zahl_am %}{{r.zahl_am[8:]}}.{{r.zahl_am[5:7]}}.{{r.zahl_am[:4]}}{% endif %}</td>
 <td><small>{{info.get(r.rechnungsnr,'')}}</small>{% if r.abzug %}<br><b style="color:#1d4ed8">Abzug {{'%.2f'|format(r.abzug)|replace('.',',')}} &euro;</b>{% endif %}{% if r.skonto_hinweis %}<br><b style="color:#b45309">{{r.skonto_hinweis}}</b>{% endif %}</td>
 <td>{% if r.datei %}<a href="{{url_for('beleg',rid=r.id)}}" target=_blank>PDF</a> &middot; {% endif %}<a href="{{url_for('bearbeiten',rid=r.id)}}">bearbeiten</a></td></tr>
@@ -3260,7 +3260,7 @@ BANK = """
 <p><small>Offene Rechnungen mit Skonto: bis zur Frist nur den Zahlbetrag überweisen.</small></p>
 <table><tr><th>Zahlen bis</th><th>Lieferant</th><th>Rg.-Nr.</th><th class=r>Rechnung</th><th class=r>Zahlbetrag</th><th class=r>Skonto %</th><th class=r>spart</th><th></th></tr>
 {% for r in skonto_liste %}<tr><td {{'style="color:#b91c1c;font-weight:700"'|safe if r.rest<=3}}>{{r.bis}}{% if r.rest<=3 %} <small>({{'heute' if r.rest==0 else 'in %d Tg.'|format(r.rest)}})</small>{% endif %}</td>
-<td>{{r.lieferant}}</td><td>{{r.rechnungsnr}}</td><td class=r>{{'%.2f'|format(r.brutto)|replace('.',',')}}</td>
+<td>{{r.lieferant}}</td><td>{{r.rechnungsnr}}{% if r.rechnungsnr in vorgemerkt %}<br><small style="color:#6b7280">&#9719; vorgemerkt {{vorgemerkt[r.rechnungsnr]}}</small>{% endif %}</td><td class=r>{{'%.2f'|format(r.brutto)|replace('.',',')}}</td>
 <td class=r><b>{{'%.2f'|format(r.zahl)|replace('.',',')}}</b></td><td class=r>{{'%g'|format(r.skonto)|replace('.',',')}}</td><td class=r>{{'%.2f'|format(r.spart)|replace('.',',')}}</td>
 <td><a href="{{url_for('bearbeiten',rid=r.id)}}">prüfen</a></td></tr>{% endfor %}</table></details>{% endif %}
 {{ rg_tabelle('Offene Rechnungen', offene_liste, offene_summe, true) }}
@@ -3296,6 +3296,29 @@ aus und klicke &bdquo;Zuordnen&ldquo;.</small></p>
 {% if ignoriert %}<details style="margin-top:12px"><summary>{{ignoriert|length}} als &bdquo;kein Beleg nötig&ldquo; markiert</summary>
 <table>{% for b in ignoriert %}<tr><td>{{b.datum}}</td><td>{{b.name}}</td><td class=r>{{'%.2f'|format(b.betrag)|replace('.',',')}}</td><td><small>{{b.grund}}</small></td>
 <td>{% if not b.auto %}<form method=post action="{{url_for('bank_ignorieren')}}"><input type=hidden name=bank_id value="{{b.id}}"><input type=hidden name=aufheben value=1><input type=hidden name=zurueck value="{{zurueck}}"><button class=sek>wieder anzeigen</button></form>{% endif %}</td></tr>{% endfor %}</table></details>{% endif %}</details>"""
+
+
+def vorgemerkte_zahlungen(rechnungen):
+    """{Rechnungsnr: Datum} fuer offene Eingangsrechnungen, zu denen eine noch nicht gebuchte (vorgemerkte) Abbuchung passt."""
+    offen = {r["rechnungsnr"]: r for r in rechnungen if r["rechnungsnr"] and r["zahlung"] != "bezahlt" and (r["brutto"] or 0) > 0}
+    if not offen:
+        return {}
+    eing = {nr: r["brutto"] for nr, r in offen.items()}
+    lief = {nr: r["lieferant"] or "" for nr, r in offen.items()}
+    sk = {nr: r["skonto"] or 0 for nr, r in offen.items()}
+    aliase, avise, out = lieferant_aliase(settings()), None, {}
+    for b in db().execute("SELECT * FROM bank WHERE vorgemerkt=1 AND betrag<0 ORDER BY datum"):
+        text = f"{b['name']} {b['zweck']}"
+        nt = _norm(text)
+        treffer = [nr for nr in eing if _nr_im_text(nr, nt)]
+        if not treffer and "jura" in nt:
+            avise = lastschrift_avise() if avise is None else avise
+            treffer = next(([nr for nr, _ in pos] for summe, pos in avise if abs(summe + b["betrag"]) <= 0.011), [])
+        if not treffer:
+            treffer = [nr for nr, _ in _eingang_fallback(text, b["betrag"], eing, lief, aliase, sk)]
+        for nr in treffer:
+            out[nr] = f"{b['datum'][8:]}.{b['datum'][5:7]}."
+    return out
 
 
 @app.route("/bank")
@@ -3400,7 +3423,7 @@ def bank_seite():
     kontrolliert_text = settings().get("bank_kontrolliert_text") or ""
     neueste = db().execute("SELECT MAX(datum) FROM bank").fetchone()[0] or ""
     neu_seit = db().execute("SELECT COUNT(*) FROM bank WHERE datum>?", (kontrolliert,)).fetchone()[0] if kontrolliert else 0
-    return page(BANK, eingaenge=eingaenge, eingaenge_summe=sum(e["betrag"] for e in eingaenge), kontrolliert=kontrolliert, kontrolliert_text=kontrolliert_text, neueste_buchung=f"{neueste[8:]}.{neueste[5:7]}.{neueste[:4]}" if neueste else "-",
+    return page(BANK, vorgemerkt=vorgemerkte_zahlungen(offene_liste), eingaenge=eingaenge, eingaenge_summe=sum(e["betrag"] for e in eingaenge), kontrolliert=kontrolliert, kontrolliert_text=kontrolliert_text, neueste_buchung=f"{neueste[8:]}.{neueste[5:7]}.{neueste[:4]}" if neueste else "-",
                 neu_seit_kontrolle=neu_seit, monat=monat, summen=summen, info=info, skonto_liste=skonto_offen(), manuell_liste=manuell_liste,
                 credit_offen=credit_offen, credit_offen_summe=sum(c["betrag"] for c in credit_offen),
                 credit_ok=credit_ok, credit_ok_summe=sum(c["betrag"] for c in credit_ok),
