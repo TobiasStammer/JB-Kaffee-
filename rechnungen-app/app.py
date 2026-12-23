@@ -675,6 +675,14 @@ KASSE_SEITE = """
 <tr><td><b>Summe</b></td><td class=r><b>{{'%.2f'|format(liste|sum(attribute='bar'))|replace('.',',')}}</b></td><td class=r><b>{{'%.2f'|format(liste|sum(attribute='karte'))|replace('.',',')}}</b></td><td class=r><b>{{'%.2f'|format(liste|sum(attribute='gesamt'))|replace('.',',')}}</b></td><td></td></tr></table></details>{% endif %}
 {% if aktuell %}<details class="card noprint" id=kassensturz open><summary><b>Kassensturz</b> &ndash; Bargeld z&auml;hlen und mit dem Kassenbestand abgleichen</summary>
 <style>.stz{border-collapse:collapse;width:auto!important;max-width:460px}.stz td,.stz th{padding:3px 8px;vertical-align:middle}.stz input{width:90px;text-align:right}
+.nur-druck{display:none}
+@media print{.druckweg{display:none!important}body.nur-sturz #kassensturz{display:block!important;border:0;box-shadow:none;padding:0}
+body.nur-sturz .nicht-druck,body.nur-sturz #stz img{display:none!important}body.nur-sturz #stz td:first-child{width:0!important}
+body.nur-sturz #kassensturz .nur-druck{display:block}body.nur-sturz #stz{width:100%!important;max-width:560px}
+body.nur-sturz #stz td,body.nur-sturz #stz th{padding:5px 8px;border-bottom:1px solid #bbb}
+body.nur-sturz #stz input{border:0;background:none;-moz-appearance:textfield;appearance:textfield}
+body.nur-sturz input::-webkit-inner-spin-button{-webkit-appearance:none}
+body.nur-sturz.leer .bt,body.nur-sturz.leer #sm,body.nur-sturz.leer #df{visibility:hidden}}
 </style>
 <form method=post action="{{url_for('kassensturz_speichern')}}"><table class=stz id=stz><tr><th></th><th>Wert</th><th class=r>Anzahl</th><th class=r>Betrag</th></tr>
 {% for cent,name,art,farbe in sturz_werte %}<tr>
@@ -683,16 +691,26 @@ KASSE_SEITE = """
 <tr><td></td><td colspan=2><b>Gez&auml;hlt</b></td><td class=r><b><span id=sm>0,00</span> &euro;</b></td></tr>
 <tr><td></td><td colspan=2>Kassenbestand laut Kasse ({{aktuell.datum[8:]}}.{{aktuell.datum[5:7]}}.)</td><td class=r><span id=soll data-v="{{'%.2f'|format(aktuell.bestand)}}">{{'%.2f'|format(aktuell.bestand)|replace('.',',')}}</span> &euro;</td></tr>
 <tr><td></td><td colspan=2><b>Differenz</b></td><td class=r><b><span id=df>0,00</span> &euro;</b></td></tr></table>
-<p style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input name=notiz placeholder="Notiz (optional)" style="flex:1;min-width:200px"><button type=submit>Kassensturz speichern</button><button type=button class=sek onclick="document.querySelectorAll('#stz input[data-c]').forEach(i=>i.value='');rechne()">Leeren</button></p></form>
+<div class=nur-druck style="margin:28px 0 0"><p>Notiz: <span id=dnotiz></span></p>
+<p style="margin-top:40px">Gezählt am <span id=dzeit></span> &nbsp;&nbsp;&nbsp; Unterschrift: ______________________________</p></div>
+<p class=nicht-druck style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><input name=notiz placeholder="Notiz (optional)" style="flex:1;min-width:200px"><button type=submit>Kassensturz speichern</button><button type=button class=sek onclick="document.querySelectorAll('#stz input[data-c]').forEach(i=>i.value='');rechne()">Leeren</button><button type=button class=sek onclick="druckSturz()">Kassensturz drucken</button></p></form>
 <script>
 function eur(x){return x.toFixed(2).replace('.',',')}
 function rechne(){let s=0;document.querySelectorAll('#stz input[data-c]').forEach(i=>{const v=parseInt(i.value||0)||0;const b=v*parseInt(i.dataset.c)/100;i.closest('tr').querySelector('.bt').textContent=eur(b);s+=b});
 document.getElementById('sm').textContent=eur(s);const d=s-parseFloat(document.getElementById('soll').dataset.v);const e=document.getElementById('df');e.textContent=(d>0.004?'+':'')+eur(Math.abs(d)<0.005?0:d);e.parentNode.style.color=Math.abs(d)<0.005?'#15803d':'#b91c1c'}
 document.querySelectorAll('#stz input[data-c]').forEach(i=>i.addEventListener('input',rechne));rechne();
+function druckSturz(){const k=document.getElementById('kassensturz');k.open=true;
+for(let e=k;e&&e!==document.body;e=e.parentNode){for(const c of e.parentNode.children){if(c!==e&&c.tagName!=='SCRIPT'&&c.tagName!=='STYLE')c.classList.add('druckweg')}}
+const leer=![...document.querySelectorAll('#stz input[data-c]')].some(i=>i.value);
+document.body.classList.add('nur-sturz');document.body.classList.toggle('leer',leer);
+document.getElementById('dnotiz').textContent=k.querySelector('input[name=notiz]').value;
+document.getElementById('dzeit').textContent=leer?'______________':new Date().toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'});
+window.print()}
+window.addEventListener('afterprint',()=>{document.body.classList.remove('nur-sturz','leer');document.querySelectorAll('.druckweg').forEach(c=>c.classList.remove('druckweg'))});
 </script>
-{% if stuerze %}<h4 style="margin:14px 0 4px">Letzte Kassenst&uuml;rze</h4><table style="max-width:700px"><tr><th>Zeit</th><th class=r>Gez&auml;hlt</th><th class=r>Soll</th><th class=r>Differenz</th><th>Notiz</th></tr>
+{% if stuerze %}<div class=nicht-druck><h4 style="margin:14px 0 4px">Letzte Kassenst&uuml;rze</h4><table style="max-width:700px"><tr><th>Zeit</th><th class=r>Gez&auml;hlt</th><th class=r>Soll</th><th class=r>Differenz</th><th>Notiz</th></tr>
 {% for z in stuerze %}<tr><td>{{z.zeit[8:10]}}.{{z.zeit[5:7]}}.{{z.zeit[:4]}} {{z.zeit[11:16]}}</td><td class=r>{{'%.2f'|format(z.summe)|replace('.',',')}}</td><td class=r>{{'%.2f'|format(z.soll)|replace('.',',') if z.soll is not none}}</td>
-<td class=r {{'style="color:#b91c1c;font-weight:700"'|safe if z.soll is not none and (z.summe-z.soll)|abs>0.004}}>{{'%+.2f'|format(z.summe-z.soll)|replace('.',',') if z.soll is not none}}</td><td>{{z.notiz}}</td></tr>{% endfor %}</table>{% endif %}
+<td class=r {{'style="color:#b91c1c;font-weight:700"'|safe if z.soll is not none and (z.summe-z.soll)|abs>0.004}}>{{'%+.2f'|format(z.summe-z.soll)|replace('.',',') if z.soll is not none}}</td><td>{{z.notiz}}</td></tr>{% endfor %}</table></div>{% endif %}
 </details>{% endif %}
 {% if not tag %}<div class=card>Noch kein Kassenbuch vorhanden. Lege die Kassenbuch-PDFs in den Eingangsordner.</div>{% else %}
 <div class=card><h2 style="margin-top:0">Kassenbuch {{tag[8:]}}.{{tag[5:7]}}.{{tag[:4]}}</h2>
