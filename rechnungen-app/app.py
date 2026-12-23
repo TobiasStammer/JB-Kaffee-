@@ -665,9 +665,9 @@ KASSE_SEITE = """
   {% for t in tage %}<option value="{{t}}" {{'selected' if t==tag}}>{{t[8:]}}.{{t[5:7]}}.{{t[:4]}}{{' (neuestes)' if loop.first}}</option>{% endfor %}</select></div>
  <button type=submit formmethod=post formaction="{{url_for('aktualisieren')}}" name=zurueck value="{{request.full_path.rstrip('?')}}" class="sek noprint">&#8635; Aktualisieren</button>
  <button type=button class=sek onclick="window.print()">Drucken</button></form>
-{% if aktuell %}<div class=card><div style="font-size:13px;color:var(--muted,#666)">Aktueller Kassenbestand &ndash; Stand {{aktuell.datum[8:]}}.{{aktuell.datum[5:7]}}.{{aktuell.datum[:4]}}</div>
+{% if aktuell %}<div class=card id=bestand><button type=button class="sek noprint" style="float:right" onclick="druckBestand()">Kassenbestand drucken</button><div style="font-size:13px;color:var(--muted,#666)">Aktueller Kassenbestand &ndash; Stand {{aktuell.datum[8:]}}.{{aktuell.datum[5:7]}}.{{aktuell.datum[:4]}}</div>
 <div style="font-size:30px;font-weight:700">{{'{:,.2f}'.format(aktuell.bestand).replace(',','X').replace('.',',').replace('X','.')}} &euro;</div></div>{% endif %}
-{% if liste %}<details class="card" open><summary><b>Tagesums&auml;tze Kasse</b> ({{liste|length}} Tage)</summary>
+{% if liste %}<details class="card" id=tagesliste open><summary><b>Tagesums&auml;tze Kasse</b> ({{liste|length}} Tage)</summary>
 <table style="max-width:760px"><tr><th>Datum</th><th class=r>Bar</th><th class=r>Karte (EC)</th><th class=r>Gesamt</th><th class=r>Kassenbestand</th></tr>
 {% for t in liste %}<tr><td><a href="{{url_for('kasse_seite',tag=t.datum)}}">{{t.datum[8:]}}.{{t.datum[5:7]}}.{{t.datum[:4]}}</a></td>
 <td class=r>{{'%.2f'|format(t.bar)|replace('.',',')}}</td><td class=r>{{'%.2f'|format(t.karte)|replace('.',',')}}</td>
@@ -676,6 +676,7 @@ KASSE_SEITE = """
 {% if aktuell %}<details class="card noprint" id=kassensturz open><summary><b>Kassensturz</b> &ndash; Bargeld z&auml;hlen und mit dem Kassenbestand abgleichen</summary>
 <style>.stz{border-collapse:collapse;width:auto!important;max-width:460px}.stz td,.stz th{padding:3px 8px;vertical-align:middle}.stz input{width:90px;text-align:right}
 .nur-druck{display:none}
+@media print{#tagesliste td,#tagesliste th{padding:2px 8px!important;font-size:11px}#tagesliste a{color:#000;text-decoration:none}}
 @media print{.druckweg{display:none!important}body.nur-sturz #kassensturz{display:block!important;border:0;box-shadow:none;padding:0}
 body.nur-sturz .nicht-druck,body.nur-sturz #stz img{display:none!important}body.nur-sturz #stz td:first-child{width:0!important}
 body.nur-sturz #kassensturz .nur-druck{display:block}body.nur-sturz #stz{width:100%!important;max-width:560px}
@@ -705,6 +706,10 @@ const leer=![...document.querySelectorAll('#stz input[data-c]')].some(i=>i.value
 document.body.classList.add('nur-sturz');document.body.classList.toggle('leer',leer);
 document.getElementById('dnotiz').textContent=k.querySelector('input[name=notiz]').value;
 document.getElementById('dzeit').textContent=leer?'______________':new Date().toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'});
+window.print()}
+function druckBestand(){const ziel=['bestand','tagesliste'].map(i=>document.getElementById(i)).filter(Boolean);
+const t=document.getElementById('tagesliste');if(t)t.open=true;
+for(const k of ziel){for(let e=k;e&&e!==document.body;e=e.parentNode){for(const c of e.parentNode.children){if(!ziel.some(z=>c===z||c.contains(z))&&c.tagName!=='SCRIPT'&&c.tagName!=='STYLE')c.classList.add('druckweg')}}}
 window.print()}
 window.addEventListener('afterprint',()=>{document.body.classList.remove('nur-sturz','leer');document.querySelectorAll('.druckweg').forEach(c=>c.classList.remove('druckweg'))});
 </script>
